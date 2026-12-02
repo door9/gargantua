@@ -11,6 +11,7 @@ import { textOf, offsetsFromRange, describe, resolveAnchor, offsetOfBoundary, te
 import { rootFrom } from '../parse/common.js';
 import { FlowView } from './flow.js';
 import { PagedView } from './paged.js';
+import { PageCounter } from './pagecount.js';
 import { PdfView } from './pdfview.js';
 import { Painter, HL_SUPPORTED } from './painter.js';
 import { TouchSelect } from './touchsel.js';
@@ -444,7 +445,11 @@ class Reader {
     }
     this.root.dataset.view = kind;
     if (kind === 'pdf') this.view = new PdfView(this);
-    else if (kind === 'paged') this.view = new PagedView(this);
+    else if (kind === 'paged') {
+      this.view = new PagedView(this);
+      // 책 전체 쪽 번호 — 보이지 않는 칸에서 장마다 쪽을 센다(pagecount.js)
+      if (this.book?.sections?.length) this.view.counter = new PageCounter(this, this.view);
+    }
     else this.view = new FlowView(this);
     await this.view.mount(this.host);
     if (kind === 'flow') {
@@ -709,11 +714,15 @@ class Reader {
 
   attachResources(root, onLoad) {
     this.markBodyParas(root);
+    // 전자책 보기는 이 장의 그림을 한꺼번에 불러온다 — 책의 '늦게 불러오기'(loading=lazy)면 그 쪽에 와서야 들어와
+    // 글이 밀리며 쪽 번호가 건너뛰고 그림 쪽을 지나치기도 했다(2026-12-02 책 전체 쪽 번호 — 그림 많은 실제 EPUB 에서 13곳). 줄글 보기는 그대로
+    const eager = this.view?.kind === 'paged';
     for (const img of root.querySelectorAll('img[data-g-src]')) {
       if (this.figures && !this.isPdf) { this.figures.attach(img); continue; }
       const url = this.res.urls.get(img.getAttribute('data-g-src'));
       if (url) {
         if (onLoad) img.addEventListener('load', onLoad, { once: true });
+        if (eager) img.loading = 'eager';
         img.src = url;
       } else {
         img.classList.add('g-img-missing');
@@ -858,14 +867,32 @@ class Reader {
       const remain = this.book.chars * (1 - (this.progress || 0));
       right += ` · 남은 ${fmtMinutes(remain / readingSpeed(this.doc.id))}`;
     } else if (this.isPdf && pi) right = `${pi.page} / ${pi.pages}쪽 · ${pct}`;
-    this.foot.innerHTML = `<span class="rd-foot-l">${esc(left)}</span><span class="rd-foot-r">${esc(right)}</span>`;
+    // 쪽 번호: 책 전체 쪽 / 전체 쪽 수 (장 안 쪽 / 장 쪽 수) — 2026-12-02 사용자 "문서의 전체 페이지 수도… 챕터는 괄호에".
+    // 장 = 왼쪽에 이름이 나오는 장. 책 전체를 다 세기 전(처음 열거나 글자 크기·화면 크기를 바꾼 직후 몇 초)에는 예전처럼 이 구획 안 쪽만
+    let pg = '';
     if (this.view?.kind === 'paged' && pi) {
-      this.pgInfo.textContent = pi.wins > 1 ? `${pi.page} / ${pi.pages} (${pi.win}/${pi.wins})` : `${pi.page} / ${pi.pages}`;
+      const ch = !this.isPdf && this.chapters?.length > 1 ? this.chapters[this.chapterIndex ?? 0] : null;
+      const all = this.view.counter?.info(ch);
+      if (all) pg = all.cpages ? `${all.page} / ${all.pages} (${all.cpage} / ${all.cpages})` : `${all.page} / ${all.pages}`;
+      else pg = pi.wins > 1 ? `${pi.page} / ${pi.pages} (${pi.win}/${pi.wins})` : `${pi.page} / ${pi.pages}`;
+    }
+    // 펼쳤을 때는 아래 띠 가운데(foot-c), 접혔을 때는 따로 띄운 것(rd-pg) — 띠는 세 칸이라 쪽 번호가 길면 가운데가 왼쪽으로 비킨다
+    this.foot.innerHTML = `<span class="rd-foot-l">${esc(left)}</span><span class="rd-foot-c">${esc(pg)}</span><span class="rd-foot-r">${esc(right)}</span>`;
+    if (pg) {
+      if (this.pgInfo.textContent !== pg) this.pgInfo.textContent = pg;
       this.pgInfo.hidden = false;
     } else {
       this.pgInfo.hidden = true;
     }
     this.root.classList.toggle('pg-on', !this.pgInfo.hidden);
+    // 읽어주기 표시(넓은 화면)가 쪽 번호 오른쪽에 붙도록 쪽 번호 폭을 알려 준다 — 펼쳤을 땐 띠 가운데 칸, 접혔을 땐 따로 띄운 것이 보인다
+    if (pg) {
+      const w = Math.ceil(this.pgInfo.offsetWidth || this.foot.querySelector('.rd-foot-c')?.offsetWidth || 0);
+      if (w && w !== this.pgW) {
+        this.pgW = w;
+        this.root.style.setProperty('--pg-w', `${w}px`);
+      }
+    }
     if (this.isPdf && this.mode === 'random') this.updateChapBar();
   }
 

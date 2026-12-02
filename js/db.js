@@ -107,7 +107,7 @@ export const db = {
 export async function dropDocCache(docId) {
   const prefixes = [`fig:${docId}:`, `ocr:${docId}:`];
   const keys = await db.getAllKeys('cache');
-  await db.delMany('cache', [docId, ...keys.filter((k) => prefixes.some((p) => String(k).startsWith(p)))]);
+  await db.delMany('cache', [docId, `pages:${docId}`, ...keys.filter((k) => prefixes.some((p) => String(k).startsWith(p)))]);
 }
 
 export async function kvGet(key, fallback = null) {

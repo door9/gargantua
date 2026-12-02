@@ -80,10 +80,15 @@
 .rd-foot-l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .rd-foot-r { white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* 쪽 번호 — 글 자리를 차지하지 않는 곳에: 넓은 화면은 늘 아래 띠 가운데, 휴대폰은 접혔을 때 위쪽 접힌 띠 오른쪽
-   (화면 아래에 두면 그 줄만큼 글이 덜 들어간다 — 2026-10-30), 펼쳤을 때 아래 띠 가운데(띠 왼쪽 글은 좁힌다) */
-.rd-pg { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(8px + var(--safe-b)); font-size: 11.5px; line-height: 14px; color: var(--r-muted); font-variant-numeric: tabular-nums; pointer-events: none; z-index: 4; }
-.rd:not(.collapsed) .rd-pg { z-index: 6; }
-.rd.pg-on .rd-foot-l { max-width: calc(50% - 44px); }
+   (화면 아래에 두면 그 줄만큼 글이 덜 들어간다 — 2026-10-30), 펼쳤을 때 아래 띠 가운데.
+   '책 전체 쪽 / 전체 쪽 수 (장 안 쪽 / 장 쪽 수)'로 길어져서(2026-12-02) 펼쳤을 때는 띠 안의 가운데 칸(rd-foot-c)에 넣는다 —
+   띠를 세 칸으로 나눠 가운데에 두고, 오른쪽 글(남은 시간)이 길면 가운데가 왼쪽으로 비켜 겹치지 않는다(장 이름이 줄어든다) */
+.rd-pg { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(8px + var(--safe-b)); font-size: 11.5px; line-height: 14px; color: var(--r-muted); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; z-index: 4; }
+.rd:not(.collapsed) .rd-pg { display: none; }
+.rd-foot-c { display: none; font-size: 11.5px; line-height: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: center; }
+.rd.pg-on:not(.collapsed) .rd-foot { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr); } /* 접혔을 땐 띠째 숨김 그대로 */
+.rd.pg-on .rd-foot-c { display: block; }
+.rd.pg-on .rd-foot-r { justify-self: end; }
 @media (max-width: 899.98px) {
   .rd.collapsed .rd-pg { top: calc(var(--safe-t) + 5px); bottom: auto; left: auto; right: 14px; transform: none; z-index: 6; }
 }
@@ -128,7 +133,7 @@
    묶음(@layer) 안의 !important 라서 책 CSS 의 'font-family: … !important' 도 이긴다.
    그 전에는 책이 이 기기에 없는 서체('SM신명조_Pro' 등)를 대신 쓸 종류 없이 지정하면 브라우저 기본 서체(휴대폰은 고딕)로 보였다 */
 @layer gfont {
-  .g-book { font-family: var(--rfont) !important; }
+  .g-book, .g-mbook { font-family: var(--rfont) !important; }
   .g-text :not(pre, code, kbd, samp, tt, [data-gui], [data-gui] *) { font-family: inherit !important; }
 }
 /* 책 본문 문단은 늘 앱 읽기 설정(글자 크기·줄 간격·들여쓰기·문단 간격·좌우 여백·정렬·줄바꿈)을 따른다(2026-11-22).
@@ -214,6 +219,10 @@
 .pg-content :is(figure, table, pre, blockquote) { break-inside: avoid-column; }
 .pg-content .g-body { min-height: 100%; }
 .pg-end { display: block; width: 1px; height: 0; break-before: avoid; } /* 줄 칸을 차지하면 마지막 쪽이 꽉 찼을 때 빈 화면이 하나 더 생긴다 */
+/* 책 전체 쪽 세기(reader/pagecount.js)의 측정 칸 — 화면 쪽 보기와 같은 자리·같은 크기로 짜되 보이지도, 눌리지도 않는다.
+   책 CSS 가 안쪽에서 visibility 를 되살려도 보이지 않게 투명·잘라내기까지 건다(모양 재기에는 영향 없음) */
+.pg-measure { visibility: hidden; opacity: 0; clip-path: inset(50%); pointer-events: none; user-select: none; -webkit-user-select: none; z-index: -1; contain: strict; }
+.pg-measure .pg-content { will-change: auto; }
 .rd.pal-night .g-text [style] { color: inherit !important; background-color: transparent !important; }
 
 /* PDF */
@@ -284,8 +293,8 @@
 .tts-label { display: inline-flex; align-items: center; gap: 6px; margin-right: 4px; white-space: nowrap; }
 .tts-bar[hidden], .tts-chip[hidden] { display: none; }
 /* 읽는 동안의 작은 표시 — 본문을 가리지 않는 띠 안에: 넓은 화면은 아래 띠(늘 비워 둔 칸)의 쪽 번호 오른쪽, 휴대폰은 위쪽 접힌 띠 왼쪽(쪽 번호 반대편).
-   휴대폰에서 위쪽 메뉴를 펼쳤을 때만 오른쪽 아래(아래 띠 위)에 잠시 뜬다 */
-.tts-chip { position: absolute; left: calc(50% + 64px); bottom: calc(2px + var(--safe-b)); z-index: 7; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 14px; border: 1px solid var(--r-line); background: var(--r-bar); color: var(--r-accent); box-shadow: 0 2px 8px rgba(0, 0, 0, .12); }
+   휴대폰에서 위쪽 메뉴를 펼쳤을 때만 오른쪽 아래(아래 띠 위)에 잠시 뜬다. --pg-w: 쪽 번호 글의 폭(reader/index.js updateFooter 가 잰다) */
+.tts-chip { position: absolute; left: calc(50% + var(--pg-w, 100px) / 2 + 14px); bottom: calc(2px + var(--safe-b)); z-index: 7; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 14px; border: 1px solid var(--r-line); background: var(--r-bar); color: var(--r-accent); box-shadow: 0 2px 8px rgba(0, 0, 0, .12); }
 .tts-chip .ico { width: 16px; height: 16px; }
 .tts-wave { display: inline-flex; align-items: flex-end; gap: 2px; height: 11px; }
 .tts-wave i { width: 2.5px; height: 40%; border-radius: 1px; background: currentColor; animation: tts-wave 1s ease-in-out infinite; }
