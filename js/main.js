@@ -12,7 +12,7 @@ import { runGate, closeGate, resumeGate } from './ui/bootgate.js';
 import { dueCount } from './views/review.js';
 
 export const APP_VERSION = '1.0.0';
-export const BUILD = '8c34ec9df0';
+export const BUILD = '7767d6523b';
 
 const VIEWS = {
   library: { label: '서재', icon: 'library', load: () => import('./views/library.js') },
@@ -149,6 +149,25 @@ function bindDrop() {
     if (!files.length) return;
     e.preventDefault();
     runImport(files, { category: currentView === 'library' ? currentModule?.currentCategory?.() || '' : '' });
+  });
+}
+
+// Ctrl+F(맥 ⌘F) = 지금 화면 위쪽의 찾기 칸으로 커서를 옮긴다(서재 '제목·저자로 찾기'·카테고리·노트·서재 전체 찾기,
+// 찾기 칸이 있는 창이 떠 있으면 그 창의 칸). 2026-12-06 사용자 "첫 화면에서 Ctrl+F 키를 누르면 제목/저자 검색창으로
+// 커서가 옮겨지도록 — 지금은 해당 페이지 내에서만 텍스트를 검색". 찾기 칸이 없는 화면(설정·되새기기 등)은 브라우저의
+// '페이지에서 찾기' 그대로, 책을 읽는 중엔 책 안 찾기(reader onKey)
+function bindFindKey() {
+  addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.defaultPrevented || currentReader()) return;
+    const k = (e.key || '').toLowerCase();
+    if (k !== 'f' && !(e.code === 'KeyF' && !/^[a-z]$/.test(k))) return; // 한글 입력 상태에선 key 가 'ㄹ'일 수 있다
+    const tops = document.querySelectorAll('body > .gov-wrap:not(.closing), body > .gmenu-wrap:not(.closing)');
+    const scope = tops.length ? tops[tops.length - 1] : document.getElementById('app-view');
+    const input = [...(scope?.querySelectorAll('input[type=search]') || [])].find((el) => el.getClientRects().length);
+    if (!input) return;
+    e.preventDefault();
+    input.focus();
+    input.select();
   });
 }
 
@@ -295,6 +314,7 @@ async function boot() {
   on('app-settings', (p) => { if ('theme' in p) applyTheme(); });
   buildNav();
   bindDrop();
+  bindFindKey();
   bindLaunchQueue();
   addEventListener('popstate', () => {
     if (handlePopState()) return;
