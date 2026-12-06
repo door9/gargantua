@@ -211,7 +211,7 @@ async function fill() {
   }
 
   // 도구 줄
-  const search = h('input', { class: 'gfield lib-search', type: 'search', placeholder: viewCat ? '이 카테고리에서 찾기' : '제목·지은이로 찾기', value: query });
+  const search = h('input', { class: 'gfield lib-search', type: 'search', placeholder: viewCat ? '이 카테고리에서 찾기' : '제목·저자로 찾기', value: query });
   search.addEventListener('input', () => { query = search.value; renderList(); });
   const filters = [['all', '전체'], ['reading', '읽는 중'], ['unread', '안 읽음'], ['done', '다 읽음']];
   const chips = h('div', { class: 'chips' });

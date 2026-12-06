@@ -277,7 +277,7 @@ export async function showInfo(r) {
     ['파일', d.fileName || '-'],
     ['크기', fmtBytes(d.fileSize)],
     r.isPdf ? ['쪽 수', `${fmtCount(r.pdf.numPages)}쪽`] : ['글자 수', `${fmtCount(r.book.chars)}자`],
-    d.author ? ['지은이', d.author] : null,
+    d.author ? ['저자', d.author] : null,
     ['등록', fmtDateTime(d.addedAt)],
     ['읽은 시간', secs ? fmtMinutes(secs / 60) : '-'],
     !r.isPdf ? ['읽는 속도', `분당 약 ${fmtCount(Math.round(readingSpeed(d.id)))}자${info.speed && info.speed.s > 300 ? '' : ' (추정)'}`] : null,
