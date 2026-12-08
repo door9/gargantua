@@ -1,8 +1,9 @@
 // 읽기 화면의 목록 창: 목차, 하이라이트·메모, 책갈피, 읽기 설정, 문서 정보, 옆 창, 찾기 결과, 읽어주기
 import { h, esc, fmtDateTime, fmtBytes, fmtMinutes, fmtCount, copyText, toast, downloadBlob, snippetAround, clamp, sleep } from '../util.js';
 import { ico } from '../icons.js';
-import { sheet, menu, promptDialog, infoButton } from '../ui/overlay.js';
-import { state, saveAnn, saveDoc, setReader, READER_DEFAULTS, readingSpeed, getFile } from '../store.js';
+import { sheet, menu, infoButton } from '../ui/overlay.js';
+import { editBib } from '../ui/bibsheet.js';
+import { state, saveAnn, setReader, READER_DEFAULTS, readingSpeed, getFile } from '../store.js';
 import { toGlobal, fromGlobal, chapterAt } from './chapters.js';
 import { pdfOutline } from '../pdfdoc.js';
 import { noteEditor, citeText, noteHtml } from './actions.js';
@@ -221,6 +222,8 @@ export function renderSide(r) {
   }
   const content = h('div', { class: 'side-body' });
   side.append(tabs, content);
+  // 넓은 화면은 책을 열기 전에 옆 창부터 펼친다 — 그때는 비워 두고 보기를 붙인 뒤(mountView) 다시 그린다
+  if (!r.view) return;
   if (tab === 'toc') {
     const box = h('div', { class: 'toc' });
     content.append(box);
@@ -272,36 +275,46 @@ export async function showInfo(r) {
   let secs = 0;
   for (const dev of Object.values(state.stats)) for (const [k, day] of Object.entries(dev)) if (k !== '_u' && day?.d?.[d.id]) secs += day.d[d.id];
   const anns = r.annsOfDoc('hl');
-  const rows = [
-    ['형식', d.format.toUpperCase()],
-    ['파일', d.fileName || '-'],
-    ['크기', fmtBytes(d.fileSize)],
-    r.isPdf ? ['쪽 수', `${fmtCount(r.pdf.numPages)}쪽`] : ['글자 수', `${fmtCount(r.book.chars)}자`],
-    d.author ? ['저자', d.author] : null,
-    ['등록', fmtDateTime(d.addedAt)],
-    ['읽은 시간', secs ? fmtMinutes(secs / 60) : '-'],
-    !r.isPdf ? ['읽는 속도', `분당 약 ${fmtCount(Math.round(readingSpeed(d.id)))}자${info.speed && info.speed.s > 300 ? '' : ' (추정)'}`] : null,
-    !r.isPdf ? ['남은 시간', fmtMinutes((r.book.chars * (1 - (r.progress || 0))) / readingSpeed(d.id))] : null,
-    ['하이라이트', `${anns.length}개 (메모 ${anns.filter((a) => a.note).length})`],
-    ['책갈피', `${r.annsOfDoc('bm').length}개`],
-  ].filter(Boolean);
+  const titleEl = h('div', { class: 'info-title' });
   const table = h('div', { class: 'info-table' });
-  for (const [k, v] of rows) table.append(h('div', { class: 'info-k' }, k), h('div', { class: 'info-v' }, v));
+  // 서지정보를 고치면 창을 닫지 않고 제목·표만 새로 그린다
+  const paint = () => {
+    const doc = r.doc;
+    titleEl.textContent = doc.title;
+    const rows = [
+      ['형식', doc.format.toUpperCase()],
+      ['파일', doc.fileName || '-'],
+      ['크기', fmtBytes(doc.fileSize)],
+      r.isPdf ? ['쪽 수', `${fmtCount(r.pdf.numPages)}쪽`] : ['글자 수', `${fmtCount(r.book.chars)}자`],
+      doc.author ? ['저자', doc.author] : null,
+      doc.translator ? ['역자', doc.translator] : null,
+      doc.publisher ? ['출판사', doc.publisher] : null,
+      doc.year ? ['출판 연도', doc.year] : null,
+      ['등록', fmtDateTime(doc.addedAt)],
+      ['읽은 시간', secs ? fmtMinutes(secs / 60) : '-'],
+      !r.isPdf ? ['읽는 속도', `분당 약 ${fmtCount(Math.round(readingSpeed(doc.id)))}자${info.speed && info.speed.s > 300 ? '' : ' (추정)'}`] : null,
+      !r.isPdf ? ['남은 시간', fmtMinutes((r.book.chars * (1 - (r.progress || 0))) / readingSpeed(doc.id))] : null,
+      ['하이라이트', `${anns.length}개 (메모 ${anns.filter((a) => a.note).length})`],
+      ['책갈피', `${r.annsOfDoc('bm').length}개`],
+    ].filter(Boolean);
+    table.textContent = '';
+    for (const [k, v] of rows) table.append(h('div', { class: 'info-k' }, k), h('div', { class: 'info-v' }, v));
+  };
+  paint();
   const body = h('div', null,
-    h('div', { class: 'info-title' }, d.title),
+    titleEl,
     table,
     h('div', { class: 'info-actions' },
       h('button', { class: 'gbtn small', onclick: async () => {
-        const name = await promptDialog({ title: '문서 이름 바꾸기', value: d.title, maxLength: 120 });
-        if (name == null || !name.trim()) return;
-        await saveDoc({ id: d.id, title: name.trim() });
-        r.doc = state.docs.get(d.id);
-        r.root.querySelector('.rd-title-text').textContent = r.doc.title;
-        s.close();
-      } }, '이름 바꾸기'),
+        const saved = await editBib(r.doc);
+        if (!saved) return;
+        r.doc = saved;
+        r.root.querySelector('.rd-title-text').textContent = saved.title;
+        if (s.isOpen()) paint();
+      } }, '서지정보 고치기'),
       h('button', { class: 'gbtn small', onclick: async () => {
-        const blob = await getFile(d.fileHash);
-        if (blob) downloadBlob(blob, d.fileName || `${d.title}.${d.format}`); else toast('이 기기에 원본이 없습니다.');
+        const blob = await getFile(r.doc.fileHash);
+        if (blob) downloadBlob(blob, r.doc.fileName || `${r.doc.title}.${r.doc.format}`); else toast('이 기기에 원본이 없습니다.');
       } }, '원본 파일 저장')));
   const s = sheet({ title: '문서 정보', body });
 }
@@ -379,6 +392,8 @@ function startSpeech(r) {
       speakNext(r);
     } else {
       r.tts.paused = true;
+      // 멈춘 문장은 이을 때 처음부터 다시 — 예전엔 다음 덩어리부터 읽어 멈춘 문장의 남은 부분을 건너뛰었다
+      if (Number.isInteger(r.tts.cur)) r.tts.pos = r.tts.cur;
       playBtn.innerHTML = ico('play');
       speechSynthesis.cancel();
     }
@@ -396,6 +411,7 @@ function startSpeech(r) {
 async function speakNext(r) {
   const t = r.tts;
   if (!t || t.paused || t.stopped) return;
+  const gen = (t.gen = (t.gen || 0) + 1); // 가장 나중에 건 읽기만 이어 간다(멈췄다 곧바로 이으면 옛 끝 알림이 한 번 더 걸었다)
   let text = r.texts[t.u] || '';
   while (t.pos >= text.length || !text.slice(t.pos).trim()) {
     t.u++;
@@ -412,9 +428,12 @@ async function speakNext(r) {
   const start = t.pos;
   const chunk = text.slice(start, end).trim();
   t.pos = end;
+  t.cur = start;
   if (!chunk) { speakNext(r); return; }
   const loc = { s: t.u, o: start };
   if (!r.view.contains(loc)) await r.goToLoc(loc);
+  // 장을 넘기는 사이 멈췄거나 다시 걸렸으면 이 덩어리는 읽지 않는다(멈춘 뒤에 읽거나 같은 곳을 두 번 읽지 않게)
+  if (r.tts !== t || t.paused || t.stopped || t.gen !== gen) return;
   const range = r.view.rangeAt(t.u, start, Math.min(end, text.length));
   if (range) {
     r.painter.add('tts', 'g-tts', range);
@@ -426,7 +445,7 @@ async function speakNext(r) {
   const v = pickVoice(u.lang);
   if (v) u.voice = v;
   u.rate = t.rate;
-  u.onend = () => { if (r.tts === t && !t.paused) speakNext(r); };
+  u.onend = () => { if (r.tts === t && !t.paused && t.gen === gen) speakNext(r); };
   u.onerror = (e) => { if (e.error !== 'interrupted' && e.error !== 'canceled' && r.tts === t) { stopSpeech(r); toast('읽어주기를 할 수 없습니다.'); } };
   speechSynthesis.speak(u);
 }

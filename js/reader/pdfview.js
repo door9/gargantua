@@ -47,6 +47,7 @@ export class PdfView {
   }
 
   destroy() {
+    this.dead = true; // 늦게 오는 스크롤·크기 처리(throttle 의 뒤늦은 한 번)가 없어진 보기로 자리를 알리지 않게
     this.io?.disconnect();
     this.ro?.disconnect();
     for (const p of this.pages) p.task?.cancel?.();
@@ -80,6 +81,7 @@ export class PdfView {
   }
 
   refit() {
+    if (this.dead) return;
     const loc = this.currentLoc();
     const prev = this.baseScale;
     this.baseScale = this.fitScale();
@@ -122,6 +124,7 @@ export class PdfView {
   }
 
   renderVisible() {
+    if (this.dead) return;
     const box = this.el.getBoundingClientRect();
     const cur = this.lastLoc?.p ?? 0;
     const from = Math.max(0, cur - 15);
@@ -201,6 +204,8 @@ export class PdfView {
   }
 
   handleScroll() {
+    // 떼어 낸 상자는 높이가 0이라 첫 쪽·'맨 끝'으로 읽혀 읽던 자리를 1쪽으로 덮거나 '다 읽음'으로 찍었다
+    if (this.dead) return;
     const top = this.el.scrollTop;
     const dir = top > this.lastTop + 3 ? 'down' : top < this.lastTop - 3 ? 'up' : null;
     this.lastTop = top;

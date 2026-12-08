@@ -110,6 +110,8 @@ export function sheet({ title = '', body, actions = [], wide = false, tall = fal
     if (closed) return;
     closed = true;
     popEntry(entry, fromHistory);
+    // 창 안의 ⓘ 말풍선은 창과 함께 닫는다(말풍선은 body 에 붙어 있어 창이 사라져도 남았다)
+    for (const p of document.querySelectorAll('.gpop')) if (p._anchor && panel.contains(p._anchor)) closePopovers();
     wrap.classList.remove('open');
     wrap.classList.add('closing');
     setTimeout(() => wrap.remove(), 220);
@@ -275,8 +277,11 @@ export function popover(anchor, content, { className = '' } = {}) {
     document.addEventListener('click', swallow, { capture: true, once: true });
     setTimeout(() => document.removeEventListener('click', swallow, { capture: true }), 600);
   };
-  setTimeout(() => document.addEventListener('pointerdown', off, true), 0);
+  // 여는 누름이 곧바로 닫지 않게 한 박자 뒤에 감시를 붙인다. 그 사이 말풍선이 닫혔으면 붙이지 않는다
+  // (예전엔 감시만 남아, 그 뒤로 화면을 누를 때마다 다음 클릭 하나를 삼켰다 — 메뉴·단추가 한 번씩 안 들음)
+  setTimeout(() => { if (box.isConnected) document.addEventListener('pointerdown', off, true); }, 0);
   box._off = off;
+  box._anchor = anchor;
   return box;
 }
 

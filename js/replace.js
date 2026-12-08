@@ -2,9 +2,10 @@
 // 서재의 문서(id·이름·카테고리·되새기기·독서 기록)는 그대로 두고 원본 파일만 갈아 끼운다.
 //  · 하이라이트·메모: 인용문과 앞뒤 글로 새 원본에서 다시 찾아 위치를 고쳐 적는다(띄어쓰기가 달라도 찾는다). 못 찾은 것은 지우지 않고 그대로 둔다
 //  · 책갈피·읽던 자리: 그 자리의 옛 글귀로 찾고, 못 찾으면 같은 진도(%)로
-//  · 띄어쓰기 고침: 새 원본에서 같은 글귀(앞뒤 16자)를 찾아 옮기고, 없으면(새 원본이 이미 바로잡혀 있는 등) 지운다
+//  · 띄어쓰기 고침: 새 원본에서 같은 글귀(앞뒤 16자)를 찾아 옮긴다. 글귀 그대로 없으면 빈칸을 뺀 글귀로 찾아 새 원본에 이미 들어 있으면 지우고,
+//    빈칸만 다르면 그 자리로 옮기고, 아예 없으면(다른 파일을 골랐거나 글이 없는 PDF) 지우지 않고 둔다(2026-12-08 — 전에는 못 찾으면 모두 지웠다)
 // 새 원본은 기기에서 고르거나, 서재에 이미 넣어 둔 다른 문서의 파일을 쓴다(그 문서는 바꾼 뒤 지울지 묻는다)
-import { h, esc, toast, sha256Hex, emit, pickFiles, fmtDate, fmtBytes, downloadBlob } from './util.js';
+import { h, esc, toast, sha256Hex, emit, pickFiles, fmtDate, fmtBytes, downloadBlob, now } from './util.js';
 import { ico } from './icons.js';
 import {
   state, saveDoc, saveAnn, removeAnn, savePos, putFile, getFile, liveAnns, liveDocs, deleteFileIfUnused, removeDoc,
@@ -14,7 +15,7 @@ import { parseDocument, sniffFormat, PARSER_VERSION, PDF_BOOK_VERSION, ACCEPT } 
 import { loadBook, bookSummary, MAX_FILE, requireFile } from './docs.js';
 import { bakeEpub } from './epubfix.js';
 import { pdfInfo } from './pdfdoc.js';
-import { fixesOf, planFixes, patchBook, fixAnchor } from './fixes.js';
+import { fixesOf, planFixes, patchBook, fixAnchor, lookFixes } from './fixes.js';
 import { fromGlobal, toGlobal } from './reader/chapters.js';
 import { sheet, confirmDialog } from './ui/overlay.js';
 import { fetchRemoteFile } from './sync/sync.js';
@@ -153,6 +154,7 @@ async function reportResult(res) {
   const parts = [];
   if (res.hlTotal) parts.push(res.lost.length ? `하이라이트 ${res.hlTotal}개 가운데 ${res.hlTotal - res.lost.length}개를 옮겼습니다.` : `하이라이트 ${res.hlTotal}개를 모두 옮겼습니다.`);
   if (res.fixDropped) parts.push(`새 원본에 이미 반영된 띄어쓰기 고침 ${res.fixDropped}개는 지웠습니다.`);
+  if (res.fixLost) parts.push(`새 원본에서 자리를 찾지 못한 띄어쓰기 고침 ${res.fixLost}개는 지우지 않고 두었습니다(‘띄어쓰기 고친 곳’에서 지울 수 있습니다).`);
   if (res.lost.length) {
     const list = h('ul', { class: 'rp-lost' });
     for (const a of res.lost.slice(0, 30)) list.append(h('li', null, `“${(a.anchor?.quote || '').replace(/\s+/g, ' ').slice(0, 70)}”`));
@@ -231,15 +233,24 @@ export async function replaceDocFile(doc, blob, name, { onStatus } = {}) {
   state.info.set(doc.id, info);
   await db.put('info', info);
   emit('info', { id: doc.id });
-  await saveDoc({ id: doc.id, format, fileName: name, fileHash: hash, fileSize: blob.size }, { silent: true });
+  // 원본 칸(형식·이름·해시·크기)은 바꾼 시각(fileAt)을 따로 단다 — 아직 이것을 못 받은 기기가 이름·카테고리만 나중에 바꿔도
+  // 옛 원본으로 되돌아가지 않게(sync.js applyRemote keepWinners)
+  await saveDoc({ id: doc.id, format, fileName: name, fileHash: hash, fileSize: blob.size, fileAt: now() }, { silent: true });
 
   // 띄어쓰기 고침 옮기기
   let fixKept = 0;
   let fixDropped = 0;
+  let fixLost = 0;
   let next = null; // 고침을 입힌 새 책
   const fixes = fixesOf(doc.id);
   if (book) {
+    // planFixes 는 빈칸만 다른 자리까지 찾아 준다(그 자리로 옮겨 적는 것은 아래). 그래도 못 찾은 것 가운데 새 원본에 이미 들어 있는 것만 지우고,
+    // 아예 없는 것(다른 파일을 골랐거나 글이 크게 바뀜)은 남긴다 — '띄어쓰기 고친 곳'에서 보고 지울 수 있다
     const { plan, missing } = planFixes(parsed.texts, fixes);
+    const looked = lookFixes(parsed.texts, missing);
+    for (const f of missing) {
+      if (looked.get(f.id)?.applied) { await removeAnn(f.id, { silent: true }); fixDropped++; } else fixLost++;
+    }
     const byId = new Map(fixes.map((f) => [f.id, f]));
     for (const [s, edits] of plan) {
       for (const e of edits) {
@@ -251,11 +262,10 @@ export async function replaceDocFile(doc, blob, name, { onStatus } = {}) {
         }
       }
     }
-    for (const f of missing) { await removeAnn(f.id, { silent: true }); fixDropped++; }
     next = patchBook(parsed.book, parsed.texts, plan);
   } else {
-    // 글이 없는 PDF(스캔본) — 고칠 글이 없다
-    for (const f of fixes) { await removeAnn(f.id, { silent: true }); fixDropped++; }
+    // 글이 없는 PDF(스캔본)이거나 전자책으로 정리하지 못했다 — 고칠 글이 없으니 고침은 쓰지 않고 남긴다(같은 글의 원본으로 다시 바꾸면 쓰인다)
+    fixLost = fixes.length;
   }
 
   // 하이라이트·메모
@@ -292,7 +302,7 @@ export async function replaceDocFile(doc, blob, name, { onStatus } = {}) {
   emit('docs', { id: doc.id });
   emit('anns', { docId: doc.id });
   const dup = liveDocs().find((d) => d.id !== doc.id && d.fileHash === hash) || null;
-  return { replaced: true, hlTotal: hls.length, lost, fixKept, fixDropped, dup };
+  return { replaced: true, hlTotal: hls.length, lost, fixKept, fixDropped, fixLost, dup };
 }
 
 async function oldBook(doc) {

@@ -216,9 +216,22 @@ export function splitIntoSections(root, { target = 24000, min = 9000 } = {}) {
 // 문단·제목 사이에 줄바꿈 글자를 넣는다(화면은 그대로, 찾기·인용·읽어주기에서 문단이 붙지 않게)
 const BREAK_AFTER = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'PRE', 'FIGURE', 'FIGCAPTION', 'DT', 'DD',
   'DIV', 'SECTION', 'ASIDE', 'HEADER', 'FOOTER', 'TABLE', 'UL', 'OL', 'DL', 'HR', 'ARTICLE', 'NAV', 'ADDRESS', 'CENTER', 'TR']);
-export function addBlockBreaks(html) {
+// br: 줄바꿈(<br>) 뒤에도 넣는다(2026-12-08 — 전엔 빠져 시·Markdown 줄·'제1장<br>제목'이 찾기·인용·읽어주기에서 '입니다둘째'처럼 붙었다).
+//     화면은 그대로다(줄 첫머리 빈칸은 그려지지 않는다). 이미 넣은 문서는 다시 변환할 때부터 — PARSER_VERSION 은 올리지 않았다
+//     (올리면 모든 책을 다시 변환하고 읽던 자리가 줄바꿈 수만큼 밀린다). PDF 를 다시 짠 책은 쪽 위치와 맞물려 있어 그대로 둔다
+export function addBlockBreaks(html, { br = false } = {}) {
   const root = rootFrom(html);
   let changed = false;
+  if (br) {
+    for (const el of [...root.querySelectorAll('br')]) {
+      if (el.closest('pre')) continue;
+      const next = el.nextSibling;
+      if (next && next.nodeType === 3 && /^\s/.test(next.data)) continue;
+      if (!next) continue; // 블록 끝의 <br> 은 아래 블록 줄바꿈이 맡는다
+      el.after(document.createTextNode('\n'));
+      changed = true;
+    }
+  }
   for (const el of [...root.querySelectorAll('*')]) {
     if (!BREAK_AFTER.has(el.tagName) || el.closest('pre') !== el && el.closest('pre')) continue;
     const next = el.nextSibling;
@@ -310,11 +323,22 @@ export function decodeText(bytes) {
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes.subarray(2));
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch { /* 아래 */ }
+  // UTF-8 인데 몇 바이트만 어긋난 파일(끝 글자가 잘렸거나 다른 바이트가 섞임)은 UTF-8 로 읽는다 — 예전엔 한 바이트만
+  // 어긋나도 통째로 CP949 로 읽어 글 전체가 깨졌다. CP949 글을 UTF-8 로 읽으면 깨진 글자(�)가 제대로 읽힌 글자보다
+  // 훨씬 많으므로, 깨진 글자가 ASCII 밖 글자의 2% 미만일 때만 UTF-8 로 본다
+  const loose = new TextDecoder('utf-8').decode(bytes);
+  let bad = 0;
+  let wide = 0;
+  for (let i = 0; i < loose.length; i++) {
+    const c = loose.charCodeAt(i);
+    if (c === 0xfffd) bad++;
+    else if (c > 0x7f) wide++;
+  }
+  if (bad * 50 < wide) return loose;
+  try {
+    return new TextDecoder('euc-kr', { fatal: false }).decode(bytes); // 브라우저의 euc-kr = CP949
   } catch {
-    try {
-      return new TextDecoder('euc-kr', { fatal: false }).decode(bytes); // 브라우저의 euc-kr = CP949
-    } catch {
-      return new TextDecoder('windows-1252').decode(bytes);
-    }
+    return new TextDecoder('windows-1252').decode(bytes);
   }
 }

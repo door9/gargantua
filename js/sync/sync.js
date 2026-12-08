@@ -1,7 +1,7 @@
 // 자동 동기화·백업: 서재 기록(작은 JSON)은 자주, 원본 파일은 한 번만 올린다. 날마다 기록 사본도 남긴다.
 // 병합 규칙: 기록마다 updatedAt이 늦은 쪽이 이긴다(지운 것도 '지움 표시'로 남겨 되살아나지 않게).
 import { db, kvGet, kvSet, dropDocCache } from '../db.js';
-import { state, liveDocs, putFile, getFile, localFileHashes, noteFileStored } from '../store.js';
+import { state, liveDocs, putFile, getFile, localFileHashes, noteFileStored, BIB_FIELDS, FILE_FIELDS } from '../store.js';
 import { emit, on, debounce, dayKey, sha256Hex, uid, now } from '../util.js';
 import * as dbx from './dropbox.js';
 import { prepareMissing, ocrRecords, ocrDonePages, putOcrPage } from '../docs.js';
@@ -213,7 +213,7 @@ async function doSync({ reason = '', force = false } = {}) {
       let needUpload = false;
       if (m && (m.rev !== remoteRev || force)) {
         stage('download');
-        const got = await dbx.download(REMOTE);
+        const got = await dbx.download(REMOTE, { timeout: 90000 });
         const data = got ? await decodePayload(got.blob) : null;
         if (data) {
           if (!APP_IDS.includes(data.app)) throw new Error('Dropbox의 서재 파일 형식을 알 수 없습니다.');
@@ -238,7 +238,7 @@ async function doSync({ reason = '', force = false } = {}) {
       const seq = state.changeSeq;
       const body = await encodePayload(payload());
       try {
-        const res = await dbx.upload(REMOTE, body, { mode: m ? { '.tag': 'update', update: m.rev } : 'add' });
+        const res = await dbx.upload(REMOTE, body, { mode: m ? { '.tag': 'update', update: m.rev } : 'add', timeout: 90000 });
         remoteRev = res.rev;
         syncedSeq = Math.max(syncedSeq, seq);
         state.statsDirty = false;
@@ -325,25 +325,42 @@ export async function applyRemote(data, { source = 'sync' } = {}) {
     remoteIds.docs.add(r.id);
     const l = state.docs.get(r.id);
     // 카테고리는 문서 기록과 따로 정한 시각(catAt)이 늦은 쪽을 쓴다 — 동기화 전인 기기에서 이름만 바꾼 기록이 이겨도
-    // 이쪽에서 정한 카테고리가 되돌아가지 않게(합친 기록은 시각을 올려 다시 올린다)
-    const catWins = (a, b) => a && b && !a.deleted && !b.deleted && (a.catAt || 0) > (b.catAt || 0);
+    // 이쪽에서 정한 카테고리가 되돌아가지 않게(합친 기록은 시각을 올려 다시 올린다). 서지정보(bibAt)·원본 칸(fileAt)도 같다
+    const wins = (a, b, k) => a && b && !a.deleted && !b.deleted && (a[k] || 0) > (b[k] || 0);
+    // base 기록에 from 쪽이 이긴 칸 묶음을 얹는다 — 얹을 것이 없으면 base 그대로
+    const keepWinners = (base, from) => {
+      let rec = base;
+      if (wins(from, base, 'catAt')) rec = { ...rec, category: from.category, catAt: from.catAt };
+      if (wins(from, base, 'bibAt')) {
+        rec = { ...rec, bibAt: from.bibAt };
+        for (const f of BIB_FIELDS) rec[f] = from[f] || (f === 'title' ? base.title : '');
+      }
+      if (wins(from, base, 'fileAt') && from.fileHash) {
+        rec = { ...rec, fileAt: from.fileAt };
+        for (const f of FILE_FIELDS) rec[f] = from[f];
+      }
+      return rec;
+    };
+    // 합친 결과가 다른 원본을 가리키면(다른 기기에서 원본 파일을 바꿨다, replace.js) 이쪽의 옛 변환본·옛 원본은 치운다
+    const replaced = (rec) => l && !l.deleted && !rec.deleted && l.fileHash && rec.fileHash && l.fileHash !== rec.fileHash;
     if (take(l, r)) {
-      const rec = catWins(l, r) ? { ...r, category: l.category, catAt: l.catAt, updatedAt: (r.updatedAt || 0) + 1 } : r;
-      if (rec !== r) needUpload = true;
+      const rec = keepWinners(r, l);
+      if (rec !== r) { rec.updatedAt = (r.updatedAt || 0) + 1; needUpload = true; }
       state.docs.set(r.id, rec);
       putDocs.push(rec);
       changed = true;
       if (r.deleted && l && !l.deleted) removedDocs.push(l);
-      // 다른 기기에서 원본 파일을 바꿨다(replace.js) — 옛 변환본·옛 원본은 치운다
-      else if (l && !l.deleted && !r.deleted && l.fileHash && r.fileHash && l.fileHash !== r.fileHash) replacedDocs.push(l);
+      else if (replaced(rec)) replacedDocs.push(l);
     } else {
       if ((l.updatedAt || 0) > (r.updatedAt || 0)) needUpload = true;
-      if (catWins(r, l)) {
-        const rec = { ...l, category: r.category, catAt: r.catAt, updatedAt: Math.max(l.updatedAt || 0, r.updatedAt || 0) + 1 };
+      const rec = keepWinners(l, r);
+      if (rec !== l) {
+        rec.updatedAt = Math.max(l.updatedAt || 0, r.updatedAt || 0) + 1;
         state.docs.set(r.id, rec);
         putDocs.push(rec);
         changed = true;
         needUpload = true;
+        if (replaced(rec)) replacedDocs.push(l);
       }
     }
   }
@@ -442,10 +459,13 @@ function remoteName(doc) {
   return `${FILES}/${doc.fileHash}.${doc.format}`;
 }
 
-async function listRemoteFiles() {
-  if (remoteFiles) return remoteFiles;
+// Dropbox /files 목록 — 한 번 읽은 것을 쓰되, maxAge(밀리초)보다 오래됐으면 새로 읽는다
+let remoteFilesAt = 0;
+async function listRemoteFiles({ maxAge = Infinity } = {}) {
+  if (remoteFiles && Date.now() - remoteFilesAt <= maxAge) return remoteFiles;
   const entries = await dbx.list(FILES);
   remoteFiles = new Set(entries.filter((e) => e['.tag'] === 'file').map((e) => e.name));
+  remoteFilesAt = Date.now();
   return remoteFiles;
 }
 
@@ -519,40 +539,62 @@ const ocrPath = (doc) => `${OCR_DIR}/${doc.fileHash}.json.gz`;
 const ocrRevKey = (doc) => `ocrRev:${doc.fileHash}`;
 const ocrCountKey = (doc) => `ocrCount:${doc.fileHash}`;
 
-// 다른 기기가 읽은 쪽 받아 합치기 → 새로 받은 쪽 수
-export async function pullOcr(doc, { onStatus } = {}) {
-  if (navigator.onLine === false || !(await dbx.isConnected())) return 0;
+// 다른 기기가 읽은 쪽 받아 합치기 → 새로 받은 쪽 수. wait: Dropbox 에 있는지 묻기를 기다리는 한도(문서를 열 때는 짧게)
+export async function pullOcr(doc, { onStatus, wait = 5000 } = {}) {
+  return (await pullOcrRemote(doc, { onStatus, wait })).added;
+}
+
+// → { added: 새로 받은 쪽 수, known: Dropbox 쪽을 확인했나, rev: Dropbox 사본의 판(없으면 null) }
+async function pullOcrRemote(doc, { onStatus, wait = 0 } = {}) {
+  if (navigator.onLine === false || !(await dbx.isConnected())) return { added: 0, known: false, rev: null };
   const path = ocrPath(doc);
-  // 연결이 나쁠 때 문서 열기를 붙잡지 않게 — 있는지 묻는 것만 짧게 기다린다
-  const m = await Promise.race([dbx.meta(path), new Promise((resolve) => { setTimeout(() => resolve(null), 5000); })]);
-  if (!m || m.rev === await kvGet(ocrRevKey(doc), null)) return 0;
+  const ask = dbx.meta(path);
+  // 연결이 나쁠 때 문서 열기를 붙잡지 않게 — 문서를 열 때는 있는지 묻는 것만 짧게 기다린다
+  const m = wait ? await Promise.race([ask, new Promise((resolve) => { setTimeout(() => resolve(undefined), wait); })]) : await ask;
+  if (m === undefined) { ask.catch(() => {}); return { added: 0, known: false, rev: null }; }
+  if (!m) return { added: 0, known: true, rev: null };
+  const have = await ocrDonePages(doc);
+  // 판(rev)이 그대로여도 이 기기 쪽이 지난번보다 적으면(문서를 지웠다 다시 넣었을 때) 다시 받는다 — 예전엔 받지 않고 넘어가
+  // 다른 기기가 읽은 쪽이 돌아오지 않았고, 그 뒤 이 기기에서 읽은 쪽만으로 Dropbox 사본을 덮어써 지웠다
+  if (m.rev === await kvGet(ocrRevKey(doc), null) && have.size >= (await kvGet(ocrCountKey(doc), 0))) return { added: 0, known: true, rev: m.rev };
   onStatus?.('다른 기기에서 읽은 글 받는 중');
   const got = await dbx.download(path);
-  if (!got) return 0;
+  if (!got) return { added: 0, known: true, rev: null };
   const data = await decodePayload(got.blob);
-  const have = await ocrDonePages(doc);
   let added = 0;
   for (const [p, rec] of Object.entries(data?.pages || {})) {
     if (have.has(Number(p))) continue;
     await putOcrPage(doc, Number(p), rec);
     added++;
   }
-  await kvSet(ocrRevKey(doc), got.meta?.rev || m.rev);
+  const rev = got.meta?.rev || m.rev;
+  await kvSet(ocrRevKey(doc), rev);
   await kvSet(ocrCountKey(doc), have.size + added);
-  return added;
+  return { added, known: true, rev };
 }
 
-// 이 기기에서 읽은 쪽 올리기(다른 기기가 올린 쪽은 먼저 받아 합친다)
+// 이 기기에서 읽은 쪽 올리기 — 다른 기기가 올린 쪽을 먼저 받아 합치고(끝까지 기다린다), 받은 판일 때만 바꿔 쓴다.
+// 그 사이 다른 기기가 올렸으면(충돌) 다시 받아 합친 뒤 올린다. 예전엔 문서 열 때처럼 5초만 기다린 확인이 늦으면 받지 않은 채
+// 덮어써(overwrite) 다른 기기가 읽은 쪽을 지웠다
 export async function pushOcr(doc) {
   if (navigator.onLine === false || !(await dbx.isConnected())) return false;
-  await pullOcr(doc);
-  const recs = await ocrRecords(doc);
-  if (!recs.size) return false;
-  const blob = await encodePayload({ app: APP_ID, kind: 'ocr', fileHash: doc.fileHash, savedAt: Date.now(), pages: Object.fromEntries(recs) });
-  const res = await dbx.upload(ocrPath(doc), blob, { mode: 'overwrite' });
-  await kvSet(ocrRevKey(doc), res.rev);
-  await kvSet(ocrCountKey(doc), recs.size);
-  return true;
+  for (let tries = 0; tries < 3; tries++) {
+    const remote = await pullOcrRemote(doc);
+    if (!remote.known) return false;
+    const recs = await ocrRecords(doc);
+    if (!recs.size) return false;
+    const blob = await encodePayload({ app: APP_ID, kind: 'ocr', fileHash: doc.fileHash, savedAt: Date.now(), pages: Object.fromEntries(recs) });
+    try {
+      const res = await dbx.upload(ocrPath(doc), blob, { mode: remote.rev ? { '.tag': 'update', update: remote.rev } : 'add' });
+      await kvSet(ocrRevKey(doc), res.rev);
+      await kvSet(ocrCountKey(doc), recs.size);
+      return true;
+    } catch (e) {
+      if (e instanceof dbx.DbxError && e.conflict) continue;
+      throw e;
+    }
+  }
+  return false;
 }
 
 // 올리지 못한 쪽이 남아 있으면(읽을 때 인터넷이 끊겼으면) 올린다
@@ -576,16 +618,33 @@ export async function fetchRemoteFile(doc, onStatus) {
   return got.blob;
 }
 
-export async function downloadAll(onProgress) {
+// 받았는데 기기에 넣지 못한 원본(저장 공간 부족·받은 파일이 기록과 다름) — 저절로 받을 때는 6시간 동안 다시 받지 않는다
+// (동기화가 끝날 때마다 큰 파일을 휴대폰 데이터로 되풀이해 받지 않게). 설정에서 '모두 받기'를 누르면 바로 다시 해 본다
+const fetchFailedAt = new Map();
+const FETCH_RETRY_MS = 6 * 3600000;
+export async function downloadAll(onProgress, { fresh = false } = {}) {
   const local = await localFileHashes(true);
-  // Dropbox에도 없는 원본(독서 사본만 옮겨 온 문서 등)은 받으러 가지 않는다
-  const have = await listRemoteFiles().catch(() => null);
-  const todo = liveDocs().filter((d) => d.fileHash && !local.has(d.fileHash) && (!have || have.has(`${d.fileHash}.${d.format}`)));
+  const want = liveDocs().filter((d) => d.fileHash && !local.has(d.fileHash));
+  if (!want.length) return 0;
+  // Dropbox에도 없는 원본(독서 사본만 옮겨 온 문서 등)은 받으러 가지 않는다. 목록은 처음 읽은 것을 쓰므로 그 뒤 다른 기기가 올린 원본이
+  // 빠져 있을 수 있다 — 목록에 없는 문서가 있으면 새로 읽는다(저절로 받을 때는 3분에 한 번, 설정에서 누르면 바로)
+  const inList = (set, d) => set.has(`${d.fileHash}.${d.format}`);
+  let have = await listRemoteFiles().catch(() => null);
+  if (have && want.some((d) => !inList(have, d))) have = await listRemoteFiles({ maxAge: fresh ? 0 : 3 * 60000 }).catch(() => have);
+  const recentlyFailed = (d) => !fresh && Date.now() - (fetchFailedAt.get(d.fileHash) || 0) < FETCH_RETRY_MS;
+  const todo = want.filter((d) => (!have || inList(have, d)) && !recentlyFailed(d));
   let i = 0;
   for (const d of todo) {
     i++;
     onProgress?.(i, todo.length, d.title);
-    try { await fetchRemoteFile(d); } catch (e) { console.warn(e); }
+    try {
+      await fetchRemoteFile(d);
+      fetchFailedAt.delete(d.fileHash);
+    } catch (e) {
+      console.warn(e);
+      // 인터넷이 끊긴 것·다시 연결해야 하는 것은 기억하지 않는다(연결되면 곧바로 다시 받게)
+      if (!(e instanceof dbx.DbxError && (e.status === 0 || e.auth))) fetchFailedAt.set(d.fileHash, Date.now());
+    }
   }
   return todo.length;
 }

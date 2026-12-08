@@ -37,6 +37,7 @@ export class PagedView {
   }
 
   destroy() {
+    this.dead = true;
     this.counter?.stop();
     this.ro?.disconnect();
     this.r.unitsCleared();
@@ -207,10 +208,14 @@ export class PagedView {
       // 옛 쪽 자리로 되돌아가 넘김이 취소됐다(2026-12-02 책 전체 쪽 번호 시험에서 발견). 비워 두면 다시 짤 때 지금 쪽에서 잰다
       this.anchorLoc = null;
       const after = () => {
+        if (this.dead) return; // 넘기는 사이 보기를 바꿨다
         const loc = this.currentLoc();
         if (loc) {
-          this.anchorLoc = loc;
-          this.anchorShift = this.shiftOf(loc);
+          // 쪽을 맞춘 쪽(showSection)이 정확한 기준점을 이미 정했으면 그대로 둔다 — 쪽 첫 글자로 바꾸면 글꼴이 늦게 와 다시 짤 때 한 쪽 앞이 보였다
+          if (!this.anchorLoc) {
+            this.anchorLoc = loc;
+            this.anchorShift = this.shiftOf(loc);
+          }
           this.r.onLocate(loc, { atEnd: this.isLastPage() });
         }
       };
@@ -286,6 +291,15 @@ export class PagedView {
     const body = this.roots.get(s);
     if (!body) return null;
     return rangeFromOffsets(body, start, end);
+  }
+
+  // 기록된 자리(s, o)가 지금 보이는 쪽(넓은 화면은 펼침) 안에 있나 — 읽던 자리를 다시 쓸지(reader savePosition)·
+  // 책갈피 단추를 켤지(bookmarkHere) 볼 때. 그림만 있는 쪽의 자리는 다음 쪽 첫 글자로 적히므로 '지금 쪽 자리'와 같아도 보인다고 본다
+  shows(loc) {
+    if (!loc || loc.s !== this.s || !Number.isInteger(loc.o) || !this.roots.get(this.s) || !this.contains(loc)) return false;
+    if (this.pageOfOffset(loc.o) === this.page) return true;
+    const cur = this.currentLoc();
+    return !!cur && cur.s === loc.s && cur.o === loc.o;
   }
 
   contains(loc) {

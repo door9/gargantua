@@ -121,6 +121,20 @@ export async function saveDoc(doc, { silent = false } = {}) {
   return rec;
 }
 
+// ── 서지정보(제목·저자·역자·출판사·출판 연도) ──
+// 고친 시각(bibAt)을 따로 단다 — 동기화에서 다른 칸(카테고리·원본 바꾸기 등)을 나중에 바꾼 기록이 이겨도
+// 이쪽에서 고친 서지정보는 되돌아가지 않게(sync.js applyRemote). 가져올 때 파일에서 읽은 값은 bibAt 없이 둔다
+export const BIB_FIELDS = ['title', 'author', 'translator', 'publisher', 'year'];
+// 원본 칸 — 원본 파일 바꾸기(replace.js)가 바꾼 시각 fileAt 과 함께 바꾼다
+export const FILE_FIELDS = ['format', 'fileName', 'fileHash', 'fileSize'];
+export const BIB_MAX = { title: 200, author: 200, translator: 120, publisher: 80, year: 10 };
+export const cleanBib = (v, max = 120) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+export async function saveBib(id, fields, opts) {
+  const rec = { id, bibAt: now() };
+  for (const f of BIB_FIELDS) if (f in fields) rec[f] = cleanBib(fields[f], BIB_MAX[f]);
+  return saveDoc(rec, opts);
+}
+
 // ── 카테고리(서재 묶음) ──
 // 문서 기록에 이름(category)과 정한 시각(catAt)을 단다. 카테고리는 그 이름을 단 문서가 있을 때만 있다(빈 카테고리 없음).
 // 동기화는 문서 기록과 함께 — 다른 기기에서 이름만 바꾼 기록이 이겨도 카테고리는 catAt 이 늦은 쪽을 쓴다(sync.js applyRemote)

@@ -1,8 +1,9 @@
 // 서재: 이어 읽기, 오늘의 문장, 문서 목록(목록·표지), 가져오기, 카테고리(문서 묶음)
 import { h, esc, fmtDateTime, fmtMinutes, toast, pickFiles, downloadBlob, hueFrom, dayKey } from '../util.js';
 import { ico } from '../icons.js';
-import { state, liveDocs, liveAnns, allLiveAnns, setApp, removeDoc, saveDoc, savePos, readingSpeed, localFileHashes, getFile, categoryOf, categoryMap, setCategory, cleanCategoryName } from '../store.js';
+import { state, liveDocs, liveAnns, allLiveAnns, setApp, removeDoc, savePos, readingSpeed, localFileHashes, getFile, categoryOf, categoryMap, setCategory, cleanCategoryName } from '../store.js';
 import { menu, confirmDialog, promptDialog, sheet, infoButton } from '../ui/overlay.js';
+import { editBib } from '../ui/bibsheet.js';
 import { navigate, openDoc, runImport } from '../main.js';
 import { ACCEPT, FORMATS } from '../parse/index.js';
 import { coverUrlCache } from '../docs.js';
@@ -166,7 +167,9 @@ async function fill() {
   const all = liveDocs();
   // 카테고리 안: 그 카테고리의 문서만. 마지막 문서를 빼거나 카테고리를 풀었으면 서재 맨 위로
   if (viewCat && !all.some((d) => categoryOf(d) === viewCat)) {
-    navigate('#/library', { replace: true });
+    // 책을 읽는 중(서재가 뒤에 깔려 있을 때)엔 화면을 옮기지 않는다 — 옮기면 읽던 책이 닫혔다(동기화로 그 카테고리가
+    // 비었을 때). 책을 닫고 돌아오면 서재를 새로 그리며 없는 카테고리는 맨 위로 간다(render)
+    if (/^#\/library\b/.test(location.hash || '#/library')) navigate('#/library', { replace: true });
     return;
   }
   const docs = viewCat ? all.filter((d) => categoryOf(d) === viewCat) : all;
@@ -234,7 +237,7 @@ async function fill() {
       : f === 'unread' ? !progressOf(d) && !lastOpened(d)
         : f === 'done' ? isFinished(d) : true);
     const q = query.trim().toLowerCase();
-    const hit = (d) => `${d.title} ${d.author || ''} ${d.fileName || ''}`.toLowerCase().includes(q);
+    const hit = (d) => searchText(d).includes(q);
     const shown = docs.filter((d) => pass(d) && (!q || hit(d)));
     // 항목: 문서 또는 카테고리. 서재 맨 위에서는 카테고리 문서를 카테고리 하나로 묶는다(찾을 때는 문서를 그대로 보이고, 이름이 맞는 카테고리도 함께)
     let items;
@@ -416,7 +419,7 @@ function docPicker({ exclude = () => false, checked = [] } = {}) {
   const paintCount = () => { count.textContent = `${sel.size}개 고름`; };
   const paint = () => {
     const q = search.value.trim().toLowerCase();
-    visible = docs.filter((d) => !q || `${d.title} ${d.author || ''} ${d.fileName || ''}`.toLowerCase().includes(q));
+    visible = docs.filter((d) => !q || searchText(d).includes(q));
     rows.textContent = '';
     for (const d of visible) {
       const box = h('input', { type: 'checkbox' });
@@ -511,26 +514,26 @@ function moveDocSheet(d) {
   });
 }
 
+// 찾기 칸이 보는 글: 제목·저자·역자·출판사·파일 이름
+function searchText(d) {
+  return [d.title, d.author, d.translator, d.publisher, d.fileName].filter(Boolean).join(' ').toLowerCase();
+}
+
 function docMenu(anchor, d) {
   const finished = isFinished(d);
   const cat = categoryOf(d);
   menu(anchor, [
     { label: '열기', icon: 'library', onClick: () => openDoc(d.id) },
     { label: '이 문서의 노트', icon: 'notes', onClick: () => navigate(`#/notes?doc=${encodeURIComponent(d.id)}`) },
-    { label: '이름 바꾸기', icon: 'edit', onClick: async () => {
-      const name = await promptDialog({ title: '문서 이름 바꾸기', value: d.title, maxLength: 120 });
-      if (name == null) return;
-      if (!name.trim()) { toast('문서 이름은 비워 둘 수 없습니다.'); return; }
-      await saveDoc({ id: d.id, title: name.trim() });
-      toast('이름을 바꿨습니다.', { duration: 1200 });
-    } },
+    { label: '서지정보 고치기', icon: 'edit', onClick: () => editBib(d) },
     { label: cat ? '다른 카테고리로 옮기기' : '카테고리에 넣기', icon: 'folder', onClick: () => moveDocSheet(d) },
     cat ? { label: '카테고리에서 빼기', icon: 'folderMinus', onClick: async () => {
       await setCategory([d.id], '');
       toast(`‘${cat}’에서 뺐습니다.`, { duration: 1600 });
     } } : null,
     { label: finished ? '다 읽음 표시 해제' : '다 읽음으로 표시', icon: 'check', onClick: () => {
-      savePos(d.id, finished ? { manualDone: false, progress: Math.min(progressOf(d), 0.98) } : { manualDone: true, finishedAt: state.pos.get(d.id)?.finishedAt || Date.now() }, { immediate: true });
+      // 해제하면 끝까지 읽은 때(finishedAt)도 지운다 — 남아 있으면 기록 화면 '다 읽은 문서'에 계속 셌다
+      savePos(d.id, finished ? { manualDone: false, finishedAt: null, progress: Math.min(progressOf(d), 0.98) } : { manualDone: true, finishedAt: state.pos.get(d.id)?.finishedAt || Date.now() }, { immediate: true });
       fill();
     } },
     { label: '원본 파일 저장', icon: 'download', onClick: async () => {

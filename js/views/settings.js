@@ -120,41 +120,48 @@ async function paintStorage(storageRow, persistRow) {
   } catch { /* 지원 안 함 */ }
 }
 
+// 동기화 알림이 잇달아 오면 그리기가 겹쳐 같은 줄이 두 번씩 붙었다 — 기다릴 것을 다 기다린 뒤, 가장 나중에 시작한
+// 그리기만 한꺼번에 바꿔 넣는다
+let paintGen = 0;
 async function paintSync() {
   const box = syncBox;
   if (!box) return;
+  const gen = ++paintGen;
   const connected = await dbx.isConnected();
-  box.textContent = '';
+  const acc = connected ? await dbx.accountInfo() : null;
+  const local = connected ? await localFileHashes(true) : null;
+  if (gen !== paintGen || box !== syncBox) return;
+  const out = [];
   if (!connected) {
-    box.append(row('연결 안 됨', null, h('button', { class: 'gbtn primary small', onclick: () => connectFlow() }, h('span', { html: ico('cloud') }), '연결')));
+    out.push(row('연결 안 됨', null, h('button', { class: 'gbtn primary small', onclick: () => connectFlow() }, h('span', { html: ico('cloud') }), '연결')));
+    box.replaceChildren(...out);
     return;
   }
-  const acc = await dbx.accountInfo();
   const st = syncStatus();
   const dot = h('span', { class: `sync-dot ${st.state === 'busy' ? 'busy' : st.state === 'error' ? 'err' : 'ok'}` });
   const last = lastSync();
   const sub = h('small', null, dot, `${st.label}${last ? ` · 마지막 ${fmtRelative(last)}` : ''}`);
-  box.append(row(acc?.name ? `${acc.name}` : 'Dropbox 연결됨', sub,
+  out.push(row(acc?.name ? `${acc.name}` : 'Dropbox 연결됨', sub,
     h('button', { class: 'gbtn small', disabled: st.state === 'busy', onclick: () => syncNow({ reason: 'manual', force: true }) }, h('span', { html: ico('sync') }), '지금')));
   if (st.state === 'error' && st.error) {
-    box.append(row('문제', st.error, /연결/.test(st.label) ? h('button', { class: 'gbtn small', onclick: () => connectFlow() }, '다시 연결') : null));
+    out.push(row('문제', st.error, /연결/.test(st.label) ? h('button', { class: 'gbtn small', onclick: () => connectFlow() }, '다시 연결') : null));
   }
-  const local = await localFileHashes(true);
   const missing = liveDocs().filter((d) => !local.has(d.fileHash));
   if (missing.length) {
-    box.append(row('원본이 아직 없는 문서', `${missing.length}개`, h('button', { class: 'gbtn small', onclick: (e) => fetchAll(e.currentTarget) }, h('span', { html: ico('download') }), '모두 받기')));
+    out.push(row('원본이 아직 없는 문서', `${missing.length}개`, h('button', { class: 'gbtn small', onclick: (e) => fetchAll(e.currentTarget) }, h('span', { html: ico('download') }), '모두 받기')));
   }
-  box.append(row('연결 해제', acc?.email || '', h('button', { class: 'gbtn small ghost', onclick: async () => {
+  out.push(row('연결 해제', acc?.email || '', h('button', { class: 'gbtn small ghost', onclick: async () => {
     const ok = await confirmDialog({ title: 'Dropbox 연결을 끊을까요?', message: '<p>이 기기의 연결 정보만 지웁니다. Dropbox에 있는 백업과 이 기기의 서재는 그대로입니다.</p>', ok: '연결 해제' });
     if (!ok) return;
     await disconnectDropbox();
     paintSync();
   } }, '해제')));
+  box.replaceChildren(...out);
 }
 
 async function fetchAll(btn) {
   btn.disabled = true;
-  const n = await downloadAll((i, total, title) => { btn.textContent = `${i}/${total}`; void title; });
+  const n = await downloadAll((i, total, title) => { btn.textContent = `${i}/${total}`; void title; }, { fresh: true });
   toast(n ? `원본 ${n}개를 받았습니다.` : '받을 원본이 없습니다.');
   paintSync();
 }

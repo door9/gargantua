@@ -3,7 +3,7 @@ import { iconSprite, ico } from './icons.js';
 import { openDb, db } from './db.js';
 import { initStore, state, setApp, flushPositions, setCategory } from './store.js';
 import { h, toast, on, debounce } from './util.js';
-import { handlePopState, closeAllOverlays, whenHistorySettled, overlayCount } from './ui/overlay.js';
+import { handlePopState, closeAllOverlays, whenHistorySettled, overlayCount, closePopovers } from './ui/overlay.js';
 import { openReader, closeReader, currentReader } from './reader/index.js';
 import { importFiles } from './docs.js';
 import { initSync } from './sync/sync.js';
@@ -12,7 +12,7 @@ import { runGate, closeGate, resumeGate } from './ui/bootgate.js';
 import { dueCount } from './views/review.js';
 
 export const APP_VERSION = '1.0.0';
-export const BUILD = '7767d6523b';
+export const BUILD = 'a384b20e36';
 
 const VIEWS = {
   library: { label: '서재', icon: 'library', load: () => import('./views/library.js') },
@@ -317,6 +317,7 @@ async function boot() {
   bindFindKey();
   bindLaunchQueue();
   addEventListener('popstate', () => {
+    closePopovers(); // 뒤로 가기로 창·화면이 바뀌면 떠 있던 ⓘ 말풍선도 닫는다(예전엔 창이 닫힌 뒤 혼자 남았다)
     if (handlePopState()) return;
     route();
   });

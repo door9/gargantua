@@ -1,6 +1,6 @@
 // TXT·Markdown → HTML
 import { marked } from '../../vendor/marked.mjs';
-import { purify, splitIntoSections, newHtmlDoc, decodeText } from './common.js';
+import { purify, splitIntoSections, newHtmlDoc, decodeText, safeDecode } from './common.js';
 
 const CHAPTER_LINE = /^(?:제\s*[0-9一二三四五六七八九十百]+\s*[장부편화권막](?:\s.*)?|(?:chapter|part|book)\s+[0-9ivxlcdm]+\b.*|프롤로그|에필로그|서문|머리말|들어가며|들어가는\s*글|맺음말|나가며|후기|작가의\s*말|prologue|epilogue|preface|introduction|afterword)$/i;
 
@@ -69,7 +69,7 @@ export function parseMarkdown(bytes) {
   }
   for (const a of root.querySelectorAll('a[href]')) {
     const href = a.getAttribute('href');
-    if (href.startsWith('#')) a.setAttribute('href', `#g:?:${decodeURIComponent(href.slice(1))}`);
+    if (href.startsWith('#')) a.setAttribute('href', `#g:?:${safeDecode(href.slice(1))}`); // '%'가 그대로 든 주소에서 가져오기가 통째로 실패하지 않게
     else if (/^(https?:|mailto:)/i.test(href)) a.setAttribute('data-ext', '1');
     else a.removeAttribute('href');
   }

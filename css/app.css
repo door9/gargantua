@@ -334,6 +334,12 @@ body.reading .gtoast { bottom: calc(24px + var(--safe-b)); }
 .cat-count { font-size: 12px; color: var(--muted); }
 .cat-make, .cat-move, .pick { display: grid; gap: 10px; }
 .cat-make-label { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.bib-form { display: grid; gap: 10px; }
+.bib-row { display: grid; gap: 5px; font-weight: 400; }
+.bib-label { font-size: 13px; color: var(--muted); }
+.bib-guess { justify-self: start; height: auto; min-height: 32px; padding: 6px 12px; gap: 8px; white-space: normal; text-align: left; line-height: 1.4; max-width: 100%; }
+.bib-guess-k { flex: none; color: var(--muted); }
+.bib-guess-v { color: var(--ink); overflow-wrap: anywhere; }
 .pick-tools { display: flex; align-items: center; gap: 8px; }
 .pick-count { margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .pick-list { display: grid; gap: 1px; align-content: start; max-height: min(52vh, 460px); overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; padding: 4px; }
@@ -358,8 +364,10 @@ body.reading .gtoast { bottom: calc(24px + var(--safe-b)); }
 .lib-empty p { color: var(--muted); line-height: 1.6; margin: 0 0 22px; }
 .lib-empty .actions { display: grid; gap: 10px; }
 .drop-veil { position: fixed; inset: 12px; border: 2.5px dashed var(--accent); border-radius: 22px; background: color-mix(in srgb, var(--bg) 82%, transparent); display: grid; place-items: center; z-index: 400; font-size: 20px; font-weight: 700; color: var(--accent); pointer-events: none; }
-.import-status { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--nav-h) + var(--safe-b) + 80px); z-index: 120; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-lg); border-radius: 14px; padding: 12px 16px; display: flex; gap: 12px; align-items: center; font-size: 14px; max-width: 92vw; }
-.import-status .spinner { width: 20px; height: 20px; }
+/* 가운데 맞춤은 알림 띠(.gtoast)처럼 좌우 0 + 자동 여백 — left:50%+translate 로 두면 상자가 화면 절반 폭에 갇혀 긴 파일 이름이 좁게 꺾였다 */
+.import-status { position: fixed; left: 0; right: 0; margin: 0 auto; width: max-content; bottom: calc(var(--nav-h) + var(--safe-b) + 80px); z-index: 120; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-lg); border-radius: 14px; padding: 12px 16px; display: flex; gap: 12px; align-items: center; font-size: 14px; max-width: 92vw; box-sizing: border-box; }
+.import-status > span { min-width: 0; overflow-wrap: anywhere; }
+.import-status .spinner { width: 20px; height: 20px; flex: none; }
 @media (min-width: 900px) { .import-status { bottom: 28px; } }
 
 /* 원본 파일 바꾸기(replace.js) — 새 원본 고르기 */

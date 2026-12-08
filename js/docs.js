@@ -74,7 +74,7 @@ export async function importOne(blob, name, { onStatus, id, addedAt, title } = {
       onStatus?.('변환 중');
       const { book, texts, cover } = await parseDocument(blob, format, { onProgress: (p) => onStatus?.(`변환 중 ${Math.round(p * 100)}%`) });
       await db.put('cache', { docId, fileHash: hash, pv: PARSER_VERSION, book, texts });
-      meta = { title: book.title, author: book.author };
+      meta = { title: book.title, author: book.author, translator: book.translator, publisher: book.publisher, year: book.year };
       info = { ...info, chars: book.chars, lang: book.lang, cover, sections: book.sections.length, ...bookSummary(book, texts) };
     }
   } catch (e) {
@@ -91,6 +91,10 @@ export async function importOne(blob, name, { onStatus, id, addedAt, title } = {
     id: docId,
     title: title || (format === 'epub' && meta.title ? meta.title : fileTitle),
     author: meta.author || '',
+    // 서지정보의 나머지 칸(EPUB 패키지에 있을 때만 차고, 문서 정보 창에서 고친다)
+    translator: meta.translator || '',
+    publisher: meta.publisher || '',
+    year: meta.year || '',
     format,
     fileName: name,
     fileHash: hash,
@@ -270,7 +274,8 @@ export async function prepareMissing({ fetchFile, maxFile = 25 * 1024 * 1024 } =
       let blob = await getFile(doc.fileHash);
       if (!blob) {
         if (!fetchFile || !doc.fileSize || doc.fileSize > maxFile || doc.fileSize > budget) continue;
-        try { blob = await fetchFile(doc); } catch { blob = null; }
+        // 받다가 실패해도(저장 공간 부족 등) 받을 양에서 뺀다 — 안 빼면 동기화가 끝날 때마다 같은 파일을 다시 받는다
+        try { blob = await fetchFile(doc); } catch { blob = null; budget -= doc.fileSize; }
         if (!blob) continue;
         budget -= blob.size;
       }

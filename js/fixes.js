@@ -56,11 +56,61 @@ function relocate(texts, f) {
   return best;
 }
 
+// 글귀 그대로는 못 찾은 고침(planFixes 의 missing)을 빈칸을 모두 뺀 앞뒤 글귀로 다시 찾는다 — 원본 파일을 바꿀 때(replace.js).
+// → Map(id → { applied: true } 새 글에 이미 들어 있음 | { s, o } 빈칸만 다른 자리(아직 안 들어 있음, 그 자리로 옮길 곳) | null 못 찾음)
+export function lookFixes(texts, fixes) {
+  const out = new Map();
+  if (!fixes.length) return out;
+  // 구획마다 빈칸 뺀 글과 그 글자들의 원래 위치
+  const flat = texts.map((t) => {
+    t = t || '';
+    let str = '';
+    const at = [];
+    for (let i = 0; i < t.length; i++) if (!SPACE_CH.test(t[i])) { str += t[i]; at.push(i); }
+    return { t, str, at };
+  });
+  const strip = (x) => String(x || '').replace(/[\s 　]+/g, '');
+  for (const f of fixes) {
+    const a = f.anchor || {};
+    const before = strip(a.before);
+    const after = strip(a.after);
+    if (!before || !after || before.length + after.length < 6) { out.set(f.id, null); continue; }
+    let best = null;
+    for (let s = 0; s < flat.length; s++) {
+      const { t, str, at } = flat[s];
+      for (let i = str.indexOf(before + after); i >= 0; i = str.indexOf(before + after, i + 1)) {
+        const j = i + before.length; // 뒤 글귀 첫 글자(빈칸 뺀 글 기준)
+        const gapFrom = at[j - 1] + 1;
+        const gapTo = at[j]; // 원래 글에서 앞 글귀 끝과 뒤 글귀 첫 글자 사이 = 빈칸들
+        const spaced = gapTo > gapFrom;
+        const far = s === a.s ? Math.abs(gapTo - (a.o || 0)) : 1e9 + Math.abs(s - (a.s || 0)) * 1e6 + gapTo;
+        if (best && far >= best.far) continue;
+        // 넣기는 빈칸이 이미 있으면, 빼기는 빈칸이 이미 없으면 들어 있는 것
+        const applied = f.op === 'ins' ? spaced : !spaced;
+        best = { far, hit: applied ? { applied: true } : { s, o: f.op === 'ins' ? gapTo : gapFrom } };
+        if (!applied && f.op === 'del' && !SPACE_CH.test(t[gapFrom] || '')) best.hit = null;
+      }
+    }
+    out.set(f.id, best ? best.hit : null);
+  }
+  return out;
+}
+
 // 원래 글에 고침들을 맞춰 본다 → { plan: Map(구획 → [{o, op, ids, moved}] 위치 오름차순), missing: [자리를 못 찾은 고침] }
 export function planFixes(texts, fixes) {
   const plan = new Map();
-  const missing = [];
+  let missing = [];
   const at = new Map();
+  const place = (f, s, o) => {
+    const a = f.anchor;
+    // 두 기기가 같은 자리를 따로 고쳤으면 한 번만 쓴다(되돌릴 때는 둘 다 지운다)
+    const key = `${s}:${o}:${f.op}`;
+    if (at.has(key)) { at.get(key).ids.push(f.id); return; }
+    const e = { o, op: f.op, ids: [f.id], moved: s !== a.s || o !== a.o };
+    at.set(key, e);
+    if (!plan.has(s)) plan.set(s, []);
+    plan.get(s).push(e);
+  };
   for (const f of fixes) {
     const a = f.anchor;
     let s = a.s;
@@ -70,13 +120,18 @@ export function planFixes(texts, fixes) {
       if (!hit) { missing.push(f); continue; }
       ({ s, o } = hit);
     }
-    // 두 기기가 같은 자리를 따로 고쳤으면 한 번만 쓴다(되돌릴 때는 둘 다 지운다)
-    const key = `${s}:${o}:${f.op}`;
-    if (at.has(key)) { at.get(key).ids.push(f.id); continue; }
-    const e = { o, op: f.op, ids: [f.id], moved: s !== a.s || o !== a.o };
-    at.set(key, e);
-    if (!plan.has(s)) plan.set(s, []);
-    plan.get(s).push(e);
+    place(f, s, o);
+  }
+  // 글귀 그대로는 못 찾은 것: 빈칸·줄바꿈을 뺀 글귀로 찾아 아직 안 들어 있는 자리면 거기에 쓴다
+  // (원본의 다른 빈칸이 바뀌었거나 변환 방식이 바뀌어 줄바꿈 글자가 끼어든 경우 — 2026-12-08)
+  if (missing.length) {
+    const looked = lookFixes(texts, missing);
+    missing = missing.filter((f) => {
+      const hit = looked.get(f.id);
+      if (!hit || hit.applied) return true;
+      place(f, hit.s, hit.o);
+      return false;
+    });
   }
   for (const list of plan.values()) list.sort((x, y) => x.o - y.o || (x.op === 'ins' ? -1 : 1));
   return { plan, missing };

@@ -26,6 +26,7 @@ export class FlowView {
   }
 
   destroy() {
+    this.dead = true; // 늦게 오는 스크롤 처리(throttle 의 뒤늦은 한 번)가 없어진 보기로 자리를 알리지 않게
     this.el?.removeEventListener('scroll', this.onScroll);
     this.r.unitsCleared();
     this.el?.remove();
@@ -83,6 +84,8 @@ export class FlowView {
   }
 
   handleScroll() {
+    // 보기를 바꾼 직후 뒤늦게 온 한 번 — 떼어 낸 상자는 높이가 0이라 '맨 끝'으로 읽혀, 90% 넘게 읽은 책이 '다 읽음'으로 찍혔다
+    if (this.dead) return;
     // 자리로 가는 중(goTo가 글이 다 그려질 때까지 세 번 맞춘다)의 스크롤은 읽은 것이 아니다 —
     // 덜 그려진 순간의 엉뚱한 자리가 '읽던 자리'로 저장됐다
     if (this.settling) { this.lastTop = this.el.scrollTop; return; }
@@ -142,6 +145,21 @@ export class FlowView {
     const body = this.roots.get(s);
     if (!body) return null;
     return rangeFromOffsets(body, start, end);
+  }
+
+  // 기록된 자리(s, o)의 글자가 지금 화면 안에 보이나 — 책갈피 단추가 '이 화면에 책갈피 있음'으로 켜질지 볼 때
+  shows(loc) {
+    if (!loc || !Number.isInteger(loc.s) || !Number.isInteger(loc.o) || !this.contains(loc)) return false;
+    const body = this.roots.get(loc.s);
+    const range = visibleRangeAt(body, loc.o);
+    let rect = range?.getBoundingClientRect();
+    if (!rect || !(rect.width || rect.height)) {
+      if (loc.o) return false;
+      const b = body.getBoundingClientRect(); // 글자 없는 장(그림만)의 첫머리
+      rect = { top: b.top, bottom: b.top + 1 };
+    }
+    const box = this.el.getBoundingClientRect();
+    return rect.bottom > box.top + 2 && rect.top < box.bottom - 2;
   }
 
   contains(loc) {

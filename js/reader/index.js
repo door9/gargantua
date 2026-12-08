@@ -5,7 +5,7 @@ import {
   state, saveAnn, removeAnn, restoreAnn, savePos, liveAnns, setDocReader, setApp, readerFor, addReadingTime, addReadingProgress,
   readingSpeed, flushPositions, flushStats, getFile,
 } from '../store.js';
-import { loadBook, loadResources, requireFile, loadPdfTexts, cachedBook } from '../docs.js';
+import { loadBook, loadResources, requireFile, loadPdfTexts, cachedBook, ocrDonePages } from '../docs.js';
 import { openPdf, pdfOutline, closePdf } from '../pdfdoc.js';
 import { textOf, offsetsFromRange, describe, resolveAnchor, offsetOfBoundary, textIndex, rangeFromOffsets, sentenceBounds } from '../text.js';
 import { rootFrom } from '../parse/common.js';
@@ -183,7 +183,10 @@ class Reader {
       const scan = rec.book.scan;
       if (scan?.pages.length && scan.done < scan.pages.length) {
         const added = await pullOcr(this.doc, { onStatus: status.onStatus }).catch(() => 0);
-        if (added) rec = await loadBook(this.doc, { ...status, force: true });
+        // 이 기기에 읽어 둔 쪽이 책보다 많아도(읽은 뒤 책으로 엮기 전에 앱이 닫혔을 때) 다시 엮는다
+        const have = added ? null : await ocrDonePages(this.doc).catch(() => null);
+        const behind = !!have && scan.pages.filter((p) => have.has(p)).length > scan.done;
+        if (added || behind) rec = await loadBook(this.doc, { ...status, force: true });
       }
       if (rec.book.scan?.done) pushOcrIfBehind(this.doc, rec.book.scan.done).catch(() => {});
       this.bookRec = rec;
@@ -466,6 +469,7 @@ class Reader {
     }
     this.updateChapBar();
     this.updateBookmarkBtn();
+    if (this.side && !this.side.hidden) panels.renderSide(this);
     setTimeout(() => {
       const l = this.view?.currentLoc();
       // 연 자리에 맞춘 화면이 멈춘 곳 — 여기서 움직이지 않았으면 읽던 자리를 다시 쓰지 않는다(savePosition)
@@ -563,6 +567,8 @@ class Reader {
       // 지금 자리를 바꿀 보기의 위치로
       let loc = here;
       if (here && this.book?.pageStarts) loc = original ? this.pageLocOf(here) : this.bookLocOfPage(here.p, here.y);
+      // 읽어 주기는 책 글(구획·글자 자리)을 따라가므로 원본 쪽 보기로 바꾸기 전에 멈춘다 — 안 그러면 없어진 보기를 붙잡고 계속 읽었다
+      if (this.tts) panels.stopSpeech(this);
       this.view?.destroy();
       this.view = null;
       this.resolved.clear();
@@ -838,6 +844,9 @@ class Reader {
     // 다른 기기에서 더 읽은 자리를 덮었다. 기록에 맞춰 놓은 화면이 그대로인 것(restLoc)도 그대로로 본다(한 줄 안 차이)
     if (!patch.finishedAt && patch.mode === this.pos.mode
       && (this.samePlace(patch, this.pos) || (this.restLoc && this.samePlace(patch, this.restLoc)))) return;
+    // 전자책 보기: 기록된 자리가 지금 보이는 쪽(펼침) 안이면 같은 자리다 — 열거나 다른 기기 자리를 따라가며 쪽을 맞춘 것만으로
+    // '그 쪽 첫 글자'를 새 자리로 쓰면, 기기를 오갈 때마다 자리가 한 쪽씩 앞으로 당겨지고 넓은 화면에선 받은 자리 지키기도 듣지 않았다(2026-12-08 점검)
+    if (!patch.finishedAt && patch.mode === this.pos.mode && this.view?.kind === 'paged' && this.view.shows?.(this.pos)) return;
     this.restLoc = null;
     this.writePos(patch, { immediate: force });
   }
@@ -1721,9 +1730,12 @@ class Reader {
     return this.book ? toGlobal(this.book, a.s || 0, a.o || 0) : 0;
   }
 
+  // 지금 화면의 책갈피 — 전자책 보기는 지금 쪽(펼침), 줄글 보기는 화면에 보이는 자리만 친다. 예전엔 책 길이의 0.4% 안
+  // (긴 책은 2000자, 두세 쪽)를 모두 '여기'로 쳐서 다음 쪽에서 단추를 누르면 새로 꽂히지 않고 앞 쪽 책갈피가 지워졌다
   bookmarkHere() {
     const loc = this.view?.currentLoc();
     if (!loc) return null;
+    if (!this.isPdf && this.view.shows) return this.bookmarks().find((b) => this.view.shows(this.normalLoc(b.anchor || {}))) || null;
     const here = this.locOrder(loc);
     const span = this.isPdf ? 0.5 : Math.max(300, (this.book?.chars || 0) * 0.004);
     return this.bookmarks().find((b) => Math.abs(this.locOrder(b.anchor) - here) <= span) || null;
@@ -1781,7 +1793,15 @@ class Reader {
     const run = debounce(() => this.runFind(input.value), 260);
     input.addEventListener('input', run);
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); run.flush?.(); if (this.find?.q !== input.value.trim()) this.runFind(input.value); else this.stepFind(e.shiftKey ? -1 : 1); }
+      // 한글 조합 중 Enter는 글자 맺기만(맺으면 input 이 찾기를 건다). 쳐 놓고 바로 Enter면 새로 찾기만 하고
+      // 다음 결과로 넘기지 않는다 — 예전엔 flush 로 찾은 뒤 곧장 한 칸 더 넘겨 첫 결과를 건너뛰었다
+      if (e.key === 'Enter') {
+        if (e.isComposing) return;
+        e.preventDefault();
+        run.cancel();
+        if (this.find?.q !== input.value.trim()) this.runFind(input.value);
+        else this.stepFind(e.shiftKey ? -1 : 1);
+      }
       if (e.key === 'Escape') { e.preventDefault(); this.closeFind(); }
     });
     setTimeout(() => input.focus(), 30);
@@ -2059,11 +2079,14 @@ class Reader {
     if (!this.alive || document.querySelector('.gov-wrap, .gmenu-wrap')) return;
     const t = e.target;
     const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); this.openFind(); return; }
+    // 한글 입력 상태에선 e.key 가 'ㄹ'·'ㅅ'처럼 자모로 온다 — 글자 단축키는 자판 자리(e.code)로도 받는다
+    const letter = /^Key[A-Z]$/.test(e.code || '') && !/^[a-z]$/i.test(e.key || '') ? e.code.slice(3).toLowerCase() : '';
+    if ((e.ctrlKey || e.metaKey) && ((e.key || '').toLowerCase() === 'f' || letter === 'f')) { e.preventDefault(); this.openFind(); return; }
     if (typing) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.isComposing) return;
     this.lastActivity = Date.now();
-    const k = e.key;
+    const k = letter || e.key;
     if (this.pending && /^[1-4]$/.test(k)) { e.preventDefault(); this.highlightSelection(Number(k) - 1); return; }
     if (this.pending && (k === 'h' || k === 'H')) { e.preventDefault(); this.highlightSelection(0); return; }
     if (this.pending && (k === 'm' || k === 'M')) { e.preventDefault(); this.noteForSelection(); return; }

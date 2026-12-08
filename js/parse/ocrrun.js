@@ -141,9 +141,12 @@ export class OcrJob {
           if (m?.status === 'loading language traineddata' && m.progress < 1) this.onStage?.(`글자 인식 부품 받는 중 ${Math.round((m.progress || 0) * 100)}%`);
         });
         this.workers.push(first);
-        if (this.stopped) return;
-        const rest = await Promise.all(Array.from({ length: Math.max(0, Math.min(this.lanes, this.queue.length) - 1) }, () => createLane()));
-        this.workers.push(...rest);
+        if (this.stopped) { this.terminate(); return; } // 기다리는 사이 멈췄거나 시간이 다 됐다 — 늦게 뜬 일꾼도 끝낸다
+        // 몇 개가 뜨지 못해도 뜬 일꾼은 챙긴다 — Promise.all 이면 하나만 실패해도 이미 뜬 일꾼(하나에 수십 MB)이 끝나지 않고 남았다.
+        // 뜬 만큼으로 읽는다(첫 일꾼은 있으므로 하나 이상)
+        const rest = await Promise.allSettled(Array.from({ length: Math.max(0, Math.min(this.lanes, this.queue.length) - 1) }, () => createLane()));
+        for (const x of rest) if (x.status === 'fulfilled') this.workers.push(x.value); else console.warn('글자 인식 일꾼을 더 띄우지 못했습니다', x.reason);
+        if (this.stopped) this.terminate();
       })();
       let timer;
       const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('부품을 받지 못했습니다')), LOAD_LIMIT_MS); });
@@ -156,7 +159,9 @@ export class OcrJob {
       await Promise.all(this.workers.map((w) => this.lane(w)));
       return this.result();
     } finally {
-      this.fireStop(); // 한 줄이 실패해 끝났으면 나머지 줄도 멈춘다
+      // 한 줄이 실패해 끝났으면 나머지 줄도 멈춘다. 멈춤 표시도 세워 둔다 — 부품 받기가 시간을 넘겨 끝났을 때 뒤늦게 뜨는 일꾼이
+      // 남지 않게(위 load 가 보고 끝낸다)
+      this.stop();
       this.terminate();
     }
   }

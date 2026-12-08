@@ -75,7 +75,8 @@ export async function readEpubPackage(files) {
   if (!opf) throw new ParseError('EPUB 패키지 파일이 손상되었습니다.');
 
   const meta = firstLocal(opf, 'metadata');
-  const textOf = (name) => (meta ? byLocal(meta, name).map((e) => e.textContent.trim()).filter(Boolean) : []);
+  // 칸 안의 줄바꿈·겹친 빈칸은 한 칸으로(제목이 여러 줄로 적힌 책이 서재에서 띄어쓰기가 어긋나 보였다)
+  const textOf = (name) => (meta ? byLocal(meta, name).map((e) => e.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean) : []);
   const pkg = opf.documentElement;
   const uidRef = pkg.getAttribute('unique-identifier');
   let uid = '';
@@ -109,10 +110,29 @@ export async function readEpubPackage(files) {
   for (const m of meta ? byLocal(meta, 'meta') : []) if (m.getAttribute('name') === 'cover') coverId = m.getAttribute('content');
   const coverItem = [...manifest.values()].find((i) => i.props.includes('cover-image')) || (coverId && manifest.get(coverId)) || null;
 
+  // 지은 사람의 역할: EPUB2 는 opf:role 속성, EPUB3 는 <meta refines="#id" property="role">. 역할이 'trl'(옮긴이)이면 역자로 따로 둔다
+  const roleOf = (el) => {
+    for (const a of el.attributes) if (a.localName === 'role' && a.value.trim()) return a.value.trim().toLowerCase();
+    const id = el.getAttribute('id');
+    if (!id || !meta) return '';
+    const m = byLocal(meta, 'meta').find((x) => x.getAttribute('refines') === `#${id}` && x.getAttribute('property') === 'role');
+    return (m?.textContent || '').trim().toLowerCase();
+  };
+  const people = (name) => (meta ? byLocal(meta, name) : []).map((e) => ({ name: e.textContent.replace(/\s+/g, ' ').trim(), role: roleOf(e) })).filter((p) => p.name);
+  const creators = people('creator');
+  const translators = [...creators, ...people('contributor')].filter((p) => p.role === 'trl').map((p) => p.name);
+  // 출판 연도: 발행(publication) 날짜를 먼저, 없으면 첫 날짜. calibre 가 모를 때 넣는 0101년 같은 값은 버린다
+  const dates = meta ? byLocal(meta, 'date') : [];
+  const eventOf = (el) => { for (const a of el.attributes) if (a.localName === 'event') return a.value.toLowerCase(); return ''; };
+  const dateEl = dates.find((e) => eventOf(e) === 'publication') || dates.find((e) => !eventOf(e) || eventOf(e) === 'issued') || null;
+  const year = (dateEl?.textContent.match(/(?:^|\D)(1[5-9]\d\d|20\d\d)(?!\d)/) || [])[1] || '';
+
   return {
     opfPath, manifest, byHref, spine, uid,
     title: textOf('title')[0] || '',
-    author: textOf('creator').join(', '),
+    author: creators.filter((p) => p.role !== 'trl').map((p) => p.name).join(', '),
+    translator: [...new Set(translators)].join(', '),
+    year,
     lang: textOf('language')[0] || '',
     publisher: textOf('publisher')[0] || '',
     navItem: [...manifest.values()].find((i) => i.props.includes('nav')) || null,
@@ -270,6 +290,8 @@ export async function parseEpub(bytes, { onProgress } = {}) {
       format: 'epub',
       title: pkg.title,
       author: pkg.author,
+      translator: pkg.translator,
+      year: pkg.year,
       lang: pkg.lang || sections.find((s) => s.lang)?.lang || '',
       publisher: pkg.publisher,
       sections,
@@ -288,6 +310,22 @@ function transformBody(body, { htmlDoc, path, files, sectionIndex, resolveRes })
 
   for (const el of [...box.querySelectorAll('script, style, link, meta, noscript, iframe, object, embed, form, video, audio, canvas')]) el.remove();
 
+  // <svg><image xlink:href> 표지·그림 쪽 → <img>. 아래에서 이름공간 속성(xlink:href)을 지우기 전에 해야 한다
+  // (2026-12-08 — 전엔 지운 뒤에 바꿔 calibre 표지 쪽이 비고, 쪽마다 svg 그림인 EPUB 은 가져오지 못했다)
+  for (const svg of [...box.querySelectorAll('svg')]) {
+    const image = svg.querySelector('image');
+    if (!image) continue;
+    const href = image.getAttribute('href') || image.getAttribute('xlink:href') || image.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+    const key = href ? resolveRes(href) : null;
+    if (key) {
+      const img = htmlDoc.createElement('img');
+      img.setAttribute('data-g-src', key);
+      img.setAttribute('alt', '');
+      img.className = 'g-svgimg';
+      svg.replaceWith(img);
+    }
+  }
+
   // epub:type → data-epub-type (가져오는 과정에서 이름공간 속성이 섞이므로 이름으로 찾는다)
   for (const el of box.querySelectorAll('*')) {
     for (const attr of [...el.attributes]) {
@@ -303,21 +341,6 @@ function transformBody(body, { htmlDoc, path, files, sectionIndex, resolveRes })
     if (el.hasAttribute('style')) {
       const cleaned = cleanInlineStyle(el.getAttribute('style'));
       if (cleaned.trim()) el.setAttribute('style', cleaned); else el.removeAttribute('style');
-    }
-  }
-
-  // <svg><image href> 표지 → <img>
-  for (const svg of [...box.querySelectorAll('svg')]) {
-    const image = svg.querySelector('image');
-    if (!image) continue;
-    const href = image.getAttribute('href') || image.getAttribute('xlink:href') || image.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
-    const key = href ? resolveRes(href) : null;
-    if (key) {
-      const img = htmlDoc.createElement('img');
-      img.setAttribute('data-g-src', key);
-      img.setAttribute('alt', '');
-      img.className = 'g-svgimg';
-      svg.replaceWith(img);
     }
   }
 
@@ -358,6 +381,19 @@ function transformBody(body, { htmlDoc, path, files, sectionIndex, resolveRes })
   return purify(box.innerHTML);
 }
 
+// 목차 항목 글자 — 줄바꿈(<br>)은 한 칸으로 친다. textContent 만 쓰면 '1장<br/>시작'이 '1장시작'으로 붙었다
+function textWithBreaks(el) {
+  let out = '';
+  const walk = (n) => {
+    for (const c of n.childNodes) {
+      if (c.nodeType === 3) out += c.data;
+      else if (c.nodeType === 1) { if (c.localName === 'br') out += ' '; else walk(c); }
+    }
+  };
+  walk(el);
+  return out;
+}
+
 function readToc(files, pkg, sectionIndex) {
   const entries = [];
   const resolve = (from, href) => {
@@ -377,7 +413,7 @@ function readToc(files, pkg, sectionIndex) {
         const walk = (list, level) => {
           for (const li of [...list.children].filter((c) => c.localName === 'li')) {
             const a = [...li.children].find((c) => c.localName === 'a' || c.localName === 'span');
-            const title = (a?.textContent || '').replace(/\s+/g, ' ').trim();
+            const title = (a ? textWithBreaks(a) : '').replace(/\s+/g, ' ').trim();
             const target = a && a.localName === 'a' ? resolve(name, a.getAttribute('href')) : null;
             if (title && target) entries.push({ title, level, ...target });
             const sub = [...li.children].find((c) => c.localName === 'ol' || c.localName === 'ul');

@@ -1,5 +1,5 @@
 // 노트: 모든 문서의 하이라이트·메모를 한곳에서 — 찾기, 문서·색·태그로 거르기, 내보내기
-import { h, esc, fmtDate, copyText, toast, downloadBlob } from '../util.js';
+import { h, esc, fmtDate, copyText, toast, downloadBlob, dayKey } from '../util.js';
 import { ico } from '../icons.js';
 import { state, allLiveAnns, saveAnn, removeAnn, restoreAnn, saveRev } from '../store.js';
 import { menu, infoButton } from '../ui/overlay.js';
@@ -175,7 +175,7 @@ function exportMenu(anchor) {
   })));
   menu(anchor, [
     { label: `Markdown으로 복사 (${anns.length}개)`, icon: 'copy', onClick: async () => { if (await copyText(md)) toast('복사했습니다.'); } },
-    { label: 'Markdown 파일로 저장', icon: 'download', onClick: () => downloadBlob(new Blob([md], { type: 'text/markdown' }), `Gargantua 노트 ${new Date().toISOString().slice(0, 10)}.md`) },
+    { label: 'Markdown 파일로 저장', icon: 'download', onClick: () => downloadBlob(new Blob([md], { type: 'text/markdown' }), `Gargantua 노트 ${dayKey()}.md`) }, // 이 기기 날짜로(예전엔 세계 표준시라 아침 9시 전엔 어제 날짜)
   ], { title: '보이는 노트 내보내기' });
 }
 

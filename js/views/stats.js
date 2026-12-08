@@ -4,6 +4,7 @@ import { ico } from '../icons.js';
 import { state, liveDocs, readingSpeed } from '../store.js';
 import { infoButton } from '../ui/overlay.js';
 import { openDoc } from '../main.js';
+import { isFinished } from './library.js';
 
 const DAY = 86400000;
 
@@ -53,7 +54,8 @@ function fill() {
   for (let i = 0; i < 7; i++) week += days.get(dayKey(Date.now() - i * DAY)) || 0;
   let total = 0;
   for (const v of days.values()) total += v;
-  const finished = liveDocs().filter((d) => state.pos.get(d.id)?.finishedAt || state.pos.get(d.id)?.manualDone).length;
+  // 서재의 '완독'과 같은 판정 + 끝까지 읽은 적이 있는 문서(다시 읽는 중이어도 센다. '다 읽음 표시 해제'하면 빠진다)
+  const finished = liveDocs().filter((d) => isFinished(d) || state.pos.get(d.id)?.finishedAt).length;
   body.append(h('div', { class: 'st-cards' },
     card('오늘', today.minutes, '분'),
     card('최근 7일', Math.round(week / 60), '분'),

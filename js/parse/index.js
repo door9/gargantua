@@ -60,7 +60,7 @@ export async function parseDocument(blob, format, { onProgress, ocr = null } = {
   let total = 0;
   for (let s = 0; s < book.sections.length; s++) {
     const sec = book.sections[s];
-    sec.html = addBlockBreaks(sec.html);
+    sec.html = addBlockBreaks(sec.html, { br: format !== 'pdf' });
     const a = analyzeSection(sec.html);
     sec.chars = a.chars;
     sec.start = total;

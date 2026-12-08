@@ -57,77 +57,87 @@ export async function startOcr(r) {
     onClose: () => { stopped = true; job?.stop(); },
   });
   r.ocrStop = () => box.close();
+  // 화면은 책으로 다시 엮기까지 켜 둔다(큰 문서는 엮는 데도 오래 걸린다)
   const releaseScreen = keepScreenOn();
-  let own = null;
-  let result = null;
-  let failure = null;
   try {
-    const have = await ocrDonePages(doc);
-    const already = scan.pages.filter((p) => have.has(p)).length;
-    const todo = scan.pages.filter((p) => !have.has(p));
-    const total = scan.pages.length;
-    const paint = (n) => {
-      count.textContent = `${already + n} / ${total}쪽`;
-      fill.style.width = `${((already + n) / total) * 100}%`;
-    };
-    paint(0);
-    // 지금 보는 쪽부터 읽는다 — 앞쪽은 맨 뒤로
-    const loc = r.view?.currentLoc();
-    const here = (r.isPdf ? loc?.p ?? 0 : (loc && r.book?.pageStarts ? r.pageLocOf(loc).p : 0)) + 1;
-    const pages = [...todo.filter((p) => p >= here), ...todo.filter((p) => p < here)];
-    let pdf = r.isPdf ? r.pdf : null;
-    if (!pdf) {
-      const blob = await requireFile(doc, { fetchFile: fetchRemoteFile });
-      own = await openPdf(blob);
-      pdf = own;
+    let own = null;
+    let result = null;
+    let failure = null;
+    let behind = false;
+    try {
+      const have = await ocrDonePages(doc);
+      const already = scan.pages.filter((p) => have.has(p)).length;
+      const todo = scan.pages.filter((p) => !have.has(p));
+      const total = scan.pages.length;
+      // 읽어 둔 쪽이 책보다 많다(읽은 뒤 엮기 전에 앱이 닫혔거나 다른 기기에서 받아 둔 것) — 남은 쪽이 없으면 읽지 않고 바로 엮는다.
+      // 예전엔 빈 일감으로 인식 부품만 준비하고 아무것도 엮지 않아 '이어 하기'를 눌러도 그대로였다
+      behind = already > scan.done;
+      const paint = (n) => {
+        count.textContent = `${already + n} / ${total}쪽`;
+        fill.style.width = `${((already + n) / total) * 100}%`;
+      };
+      paint(0);
+      if (todo.length) {
+        // 지금 보는 쪽부터 읽는다 — 앞쪽은 맨 뒤로
+        const loc = r.view?.currentLoc();
+        const here = (r.isPdf ? loc?.p ?? 0 : (loc && r.book?.pageStarts ? r.pageLocOf(loc).p : 0)) + 1;
+        const pages = [...todo.filter((p) => p >= here), ...todo.filter((p) => p < here)];
+        let pdf = r.isPdf ? r.pdf : null;
+        if (!pdf) {
+          const blob = await requireFile(doc, { fetchFile: fetchRemoteFile });
+          own = await openPdf(blob);
+          pdf = own;
+        }
+        if (stopped) return;
+        const { OcrJob } = await import('../parse/ocrrun.js');
+        let started = 0;
+        job = new OcrJob({
+          pdf,
+          pages,
+          judge: already === 0,
+          onPage: (p, rec) => putOcrPage(doc, p, rec),
+          onStage: (m) => { if (m) note.textContent = m; else { started = performance.now(); note.textContent = '읽는 중'; } },
+          onProgress: ({ done }) => {
+            paint(done);
+            if (done >= 2 && done < pages.length) note.textContent = etaText(((performance.now() - started) / done) * (pages.length - done));
+          },
+        });
+        if (stopped) return;
+        result = await job.run();
+      }
+    } catch (e) {
+      console.error(e);
+      failure = e;
+    } finally {
+      if (own) closePdf(own);
+      box.close();
+      r.ocrRunning = false;
+      r.ocrStop = null;
     }
-    if (stopped) return;
-    const { OcrJob } = await import('../parse/ocrrun.js');
-    let started = 0;
-    job = new OcrJob({
-      pdf,
-      pages,
-      judge: already === 0,
-      onPage: (p, rec) => putOcrPage(doc, p, rec),
-      onStage: (m) => { if (m) note.textContent = m; else { started = performance.now(); note.textContent = '읽는 중'; } },
-      onProgress: ({ done }) => {
-        paint(done);
-        if (done >= 2 && done < pages.length) note.textContent = etaText(((performance.now() - started) / done) * (pages.length - done));
-      },
-    });
-    if (stopped) return;
-    result = await job.run();
-  } catch (e) {
-    console.error(e);
-    failure = e;
+    if (!r.alive) return;
+    if (failure && !job?.done) {
+      toast(/받지 못|fetch|network|import/i.test(failure.message || '') ? '글자 인식 부품을 받지 못했습니다. 인터넷 연결을 확인해 주세요.' : '글자 인식을 하지 못했습니다.');
+      if (!behind) return;
+    }
+    if (!result?.done && !job?.done && !behind) return;
+    r.setLoading('전자책으로 정리하는 중');
+    try {
+      const rec = await loadBook(doc, { force: true, onStatus: (m) => r.setLoading(m), fetchFile: fetchRemoteFile });
+      const s = rec.book.scan;
+      const complete = s.done >= s.pages.length;
+      const hasBook = rec.book.reflow !== false;
+      await r.adoptBook(rec, { open: complete && hasBook });
+      r.setLoading(null);
+      if (result?.unreadable || (complete && !hasBook)) toast('글자를 알아보지 못했습니다. 한국어와 영어 문서만 읽을 수 있습니다.', { duration: 6000 });
+      else if (complete) toast('글자 인식을 마쳤습니다. 틀린 글자가 있을 수 있습니다.', { duration: 4000 });
+      else if (!failure) toast(`${s.done}쪽을 읽어 두었습니다. ⋮ 메뉴에서 이어 할 수 있습니다.`, { duration: 4000 });
+    } catch (e) {
+      console.error(e);
+      r.setLoading(null);
+      toast('전자책으로 정리하지 못했습니다.');
+    }
+    pushOcr(doc).catch((e) => console.warn('글자 인식 결과를 올리지 못했습니다', e));
   } finally {
     releaseScreen();
-    if (own) closePdf(own);
-    box.close();
-    r.ocrRunning = false;
-    r.ocrStop = null;
   }
-  if (!r.alive) return;
-  if (failure && !job?.done) {
-    toast(/받지 못|fetch|network|import/i.test(failure.message || '') ? '글자 인식 부품을 받지 못했습니다. 인터넷 연결을 확인해 주세요.' : '글자 인식을 하지 못했습니다.');
-    return;
-  }
-  if (!result?.done && !job?.done) return;
-  r.setLoading('전자책으로 정리하는 중');
-  try {
-    const rec = await loadBook(doc, { force: true, onStatus: (m) => r.setLoading(m), fetchFile: fetchRemoteFile });
-    const s = rec.book.scan;
-    const complete = s.done >= s.pages.length;
-    const hasBook = rec.book.reflow !== false;
-    await r.adoptBook(rec, { open: complete && hasBook });
-    r.setLoading(null);
-    if (result?.unreadable || (complete && !hasBook)) toast('글자를 알아보지 못했습니다. 한국어와 영어 문서만 읽을 수 있습니다.', { duration: 6000 });
-    else if (complete) toast('글자 인식을 마쳤습니다. 틀린 글자가 있을 수 있습니다.', { duration: 4000 });
-    else toast(`${s.done}쪽을 읽어 두었습니다. ⋮ 메뉴에서 이어 할 수 있습니다.`, { duration: 4000 });
-  } catch (e) {
-    console.error(e);
-    r.setLoading(null);
-    toast('전자책으로 정리하지 못했습니다.');
-  }
-  pushOcr(doc).catch((e) => console.warn('글자 인식 결과를 올리지 못했습니다', e));
 }

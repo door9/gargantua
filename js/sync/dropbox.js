@@ -155,17 +155,23 @@ async function accessToken() {
 // 머리글에 넣는 JSON은 ASCII만 허용
 const headerJson = (obj) => JSON.stringify(obj).replace(/[\u007f-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
-async function request(url, init, { retries = 3 } = {}) {
+// timeout(밀리초): 응답 머리가 그 안에 안 오면 끊고 다시 해 본다 — 응답 없는 연결(기지국이 바뀔 때 등)에 동기화가 끝없이 걸려 있지 않게.
+// 작은 요청(rpc·서재 기록 파일)에만 준다. 큰 원본 받기·올리기는 느린 연결에서도 오래 걸리는 것이 정상이라 주지 않는다
+async function request(url, init, { retries = 3, timeout = 0 } = {}) {
   let refreshed = false;
   for (let attempt = 0; ; attempt++) {
     const access = await accessToken();
     const headers = { ...(init.headers || {}), Authorization: `Bearer ${access}` };
     let res;
+    const ctl = timeout ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), timeout) : 0;
     try {
-      res = await fetch(url, { ...init, headers });
+      res = await fetch(url, ctl ? { ...init, headers, signal: ctl.signal } : { ...init, headers });
     } catch {
       if (attempt < retries) { await sleep(600 * (attempt + 1)); continue; }
       throw new DbxError('인터넷 연결이 없습니다.', { status: 0 });
+    } finally {
+      clearTimeout(timer);
     }
     if (res.status === 401 && !refreshed) {
       refreshed = true;
@@ -196,7 +202,7 @@ async function rpc(endpoint, args) {
     method: 'POST',
     headers: args == null ? {} : { 'Content-Type': 'application/json' },
     body: args == null ? undefined : JSON.stringify(args),
-  });
+  }, { timeout: 45000 });
   const text = await res.text();
   return text ? JSON.parse(text) : null;
 }
@@ -210,13 +216,13 @@ export async function meta(path) {
   }
 }
 
-export async function download(path, { onProgress } = {}) {
+export async function download(path, { onProgress, timeout = 0 } = {}) {
   let res;
   try {
     res = await request('https://content.dropboxapi.com/2/files/download', {
       method: 'POST',
       headers: { 'Dropbox-API-Arg': headerJson({ path }) },
-    });
+    }, { timeout });
   } catch (e) {
     if (e instanceof DbxError && e.status === 409) return null;
     throw e;
@@ -240,13 +246,13 @@ export async function download(path, { onProgress } = {}) {
 
 const CHUNK = 8 * 1024 * 1024;
 
-export async function upload(path, blob, { mode = 'add', autorename = false } = {}) {
+export async function upload(path, blob, { mode = 'add', autorename = false, timeout = 0 } = {}) {
   if (blob.size <= 140 * 1024 * 1024) {
     const res = await request('https://content.dropboxapi.com/2/files/upload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream', 'Dropbox-API-Arg': headerJson({ path, mode, autorename, mute: true }) },
       body: blob,
-    });
+    }, { timeout });
     return res.json();
   }
   // 큰 파일은 나눠 올린다
